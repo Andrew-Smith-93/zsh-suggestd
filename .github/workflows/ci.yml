@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zsh ripgrep wl-clipboard jq
+      - run: RUSTFLAGS="-D warnings" cargo test --all-targets
+      - run: RUSTFLAGS="-D warnings" cargo build --release
+      - name: Check shell scripts
+        run: |
+          sh -n install.sh
+          bash -n contrib/zsh-suggestd.bash
+          if command -v zsh >/dev/null 2>&1; then
+            zsh -n contrib/zsh-suggestd.zsh
+            zsh -n zsh-suggestd.plugin.zsh
+          fi
+          if command -v fish >/dev/null 2>&1; then
+            fish -n contrib/zsh-suggestd.fish
+          fi

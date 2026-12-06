@@ -12,8 +12,8 @@ use crate::engine::SuggestEngine;
 use crate::model::sanitize_command_line;
 use crate::server;
 
-use ai::{detect_provider, spawn_ai_request, AiProvider, AiResult, AiStatus};
-use render::{render_frame, RenderParams, RenderedFrame};
+use ai::{detect_provider, spawn_ai_request_for_shell, AiProvider, AiResult, AiStatus};
+use render::{render_frame, RenderOptions, RenderParams, RenderedFrame};
 use state::{
     build_hub_cards, filter_file_entries, filter_option_items, filter_pick_rows, list_dir_files,
     parse_items_tsv, parse_menu_tsv, parse_state_tsv, shell_quote_arg, tabs_for_mode, CmdMode,
@@ -109,6 +109,8 @@ pub struct App<B: TuiBackend> {
     ai_origin_depth: Option<usize>,
     pub confirm_dangerous_run: Option<String>,
     pub outcome: Option<TuiOutcome>,
+    pub render_opts: RenderOptions,
+    pub shell_name: String,
     last_hitboxes: Vec<HitBox>,
     last_row_count: usize,
     last_has_more: bool,
@@ -116,7 +118,18 @@ pub struct App<B: TuiBackend> {
 }
 
 impl<B: TuiBackend> App<B> {
+    #[allow(dead_code)]
     pub fn new(cwd: &str, initial_buf: &str, backend: B) -> Self {
+        Self::new_with_opts(cwd, initial_buf, backend, "zsh", RenderOptions::default())
+    }
+
+    pub fn new_with_opts(
+        cwd: &str,
+        initial_buf: &str,
+        backend: B,
+        shell_name: &str,
+        render_opts: RenderOptions,
+    ) -> Self {
         let mut app = Self {
             backend,
             cwd: cwd.to_string(),
@@ -141,6 +154,8 @@ impl<B: TuiBackend> App<B> {
             ai_origin_depth: None,
             confirm_dangerous_run: None,
             outcome: None,
+            render_opts,
+            shell_name: shell_name.to_string(),
             last_hitboxes: Vec::new(),
             last_row_count: 0,
             last_has_more: false,
@@ -421,7 +436,12 @@ impl<B: TuiBackend> App<B> {
             self.ai_status = AiStatus::Unconfigured;
             return;
         }
-        let (label, rx) = spawn_ai_request(prov, prompt.clone(), self.cwd.clone());
+        let (label, rx) = spawn_ai_request_for_shell(
+            prov,
+            prompt.clone(),
+            self.cwd.clone(),
+            self.shell_name.clone(),
+        );
         self.ai_status = AiStatus::Loading {
             prompt,
             label,
@@ -522,6 +542,7 @@ impl<B: TuiBackend> App<B> {
             cwd: &self.cwd,
             ai_status: &self.ai_status,
             ai_badge: &self.ai_badge,
+            opts: self.render_opts,
         };
         let RenderedFrame {
             ansi,
@@ -642,6 +663,7 @@ impl<B: TuiBackend> App<B> {
                 }
             }
             InputEvent::Enter => self.activate_focused(),
+            InputEvent::Resize => {}
             InputEvent::Char(ch) if self.is_searchable_view() => {
                 self.focus_finish = None;
                 self.search.push(ch);
@@ -1192,16 +1214,33 @@ impl<B: TuiBackend> App<B> {
     }
 }
 
+#[allow(dead_code)]
 pub fn run_tui(cwd: &str, initial_buf: &str) -> TuiOutcome {
+    run_tui_with_opts(cwd, initial_buf, "zsh", RenderOptions::from_env())
+}
+
+pub fn run_tui_with_opts(
+    cwd: &str,
+    initial_buf: &str,
+    shell_name: &str,
+    render_opts: RenderOptions,
+) -> TuiOutcome {
     let cwd_owned = cwd.to_string();
     let init_owned = initial_buf.to_string();
+    let shell_owned = shell_name.to_string();
 
     let res = panic::catch_unwind(move || {
         let mut tty = match Tty::open() {
             Ok(t) => t,
             Err(_) => return TuiOutcome::Cancelled,
         };
-        let mut app = App::new(&cwd_owned, &init_owned, LiveBackend::new());
+        let mut app = App::new_with_opts(
+            &cwd_owned,
+            &init_owned,
+            LiveBackend::new(),
+            &shell_owned,
+            render_opts,
+        );
 
         loop {
             let (cols, rows) = tty.size();
@@ -1318,17 +1357,30 @@ mod tests {
         app.handle_event(InputEvent::Enter);
         assert_eq!(app.view, View::PickCmd { mode: CmdMode::Pipe });
 
-        for ch in "jq".chars() {
+        let pipe_cmd = if app
+            .backend
+            .engine
+            .index
+            .read()
+            .unwrap()
+            .commands
+            .contains_key("jq")
+        {
+            "jq"
+        } else {
+            "sort"
+        };
+        for ch in pipe_cmd.chars() {
             app.handle_event(InputEvent::Char(ch));
         }
         let _ = app.render(110, 34);
         app.handle_event(InputEvent::Enter);
-        assert_eq!(app.current_cmd(), "curl --request POST | jq");
+        assert_eq!(app.current_cmd(), format!("curl --request POST | {pipe_cmd}"));
 
         app.handle_event(InputEvent::CtrlE);
         assert_eq!(
             app.outcome,
-            Some(TuiOutcome::Edit("curl --request POST | jq".into()))
+            Some(TuiOutcome::Edit(format!("curl --request POST | {pipe_cmd}")))
         );
     }
 
@@ -1357,12 +1409,25 @@ mod tests {
             }
         );
 
-        for ch in "systemctl".chars() {
+        let wrap_target = if app
+            .backend
+            .engine
+            .index
+            .read()
+            .unwrap()
+            .commands
+            .contains_key("systemctl")
+        {
+            "systemctl"
+        } else {
+            "git"
+        };
+        for ch in wrap_target.chars() {
             app.handle_event(InputEvent::Char(ch));
         }
         let _ = app.render(110, 34);
         app.handle_event(InputEvent::Enter);
-        assert_eq!(app.current_cmd(), "sudo systemctl");
+        assert_eq!(app.current_cmd(), format!("sudo {wrap_target}"));
         assert_eq!(app.view, View::PickSubcmd);
 
         app.handle_event(InputEvent::CtrlZ);
@@ -1431,7 +1496,6 @@ mod tests {
     #[test]
     fn test_fuzzy_typo_walkthrough_and_ask_ai_fallback() {
         let mut app = new_test_app("");
-        // Short descriptions check
         let menu = app.active_menu();
         assert_eq!(
             menu.iter().find(|e| e.insert == "ls").map(|e| e.desc.as_str()),
@@ -1442,7 +1506,6 @@ mod tests {
             Some("Delete files")
         );
 
-        // Typo-tolerant goal query -> Guided Walkthrough -> builds real command
         for ch in "fnd big fil".chars() {
             app.handle_event(InputEvent::Char(ch));
         }
@@ -1464,7 +1527,7 @@ mod tests {
 
     #[test]
     fn test_dangerous_ai_and_caution_require_two_step_run_confirmation() {
-        // 1) AI-generated dangerous command (even `sudo` non-CAUTION warning) requires 2-step Ctrl+R
+        // AI-generated command with a safety warning requires 2-step Ctrl+R confirmation
         let mut app = new_test_app("");
         let (tx, rx) = mpsc::channel();
         app.view = View::AskAi;
@@ -1480,21 +1543,19 @@ mod tests {
         assert!(app.is_ai_origin());
         assert!(!app.daemon.safety.is_empty());
 
-        // First Ctrl+R arms confirmation instead of running immediately
         app.handle_event(InputEvent::CtrlR);
         assert!(app.outcome.is_none());
         assert!(app.is_confirming_run());
         let confirm_frame = app.render(110, 34);
         assert!(confirm_frame.contains("Confirm Run!"));
 
-        // Second Ctrl+R executes
         app.handle_event(InputEvent::CtrlR);
         assert_eq!(
             app.outcome,
             Some(TuiOutcome::Run("sudo systemctl restart nginx".into()))
         );
 
-        // Ctrl+E Put on Prompt always works in 1 step
+        // Ctrl+E puts the command on the prompt immediately without extra confirmation
         app.outcome = None;
         app.handle_event(InputEvent::CtrlR);
         assert!(app.outcome.is_none());
@@ -1504,7 +1565,7 @@ mod tests {
             Some(TuiOutcome::Edit("sudo systemctl restart nginx".into()))
         );
 
-        // 2) Safe AI command runs in 1 step
+        // Unflagged AI command runs on first Ctrl+R
         let mut safe_app = new_test_app("");
         let (tx2, rx2) = mpsc::channel();
         safe_app.view = View::AskAi;
@@ -1520,7 +1581,7 @@ mod tests {
         safe_app.handle_event(InputEvent::CtrlR);
         assert_eq!(safe_app.outcome, Some(TuiOutcome::Run("ls -la".into())));
 
-        // 3) Non-AI CAUTION command requires 2-step confirmation
+        // Non-AI CAUTION command requires 2-step confirmation
         let mut rm_app = new_test_app("rm -rf /tmp/foo");
         assert!(rm_app.daemon.safety.starts_with("CAUTION:"));
         rm_app.handle_event(InputEvent::CtrlR);

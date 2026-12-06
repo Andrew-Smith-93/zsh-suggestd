@@ -27,6 +27,7 @@ pub const RECIPES: &[(&str, &str, &str)] = &[
     ("curl -LO", "Network", "Download file from URL"),
     ("curl -s", "Network", "Fetch URL or API quietly"),
     ("ss -tulpn", "Network", "Show open listening ports"),
+    ("sockstat -l46", "Network", "Show BSD listening ports"),
     ("lsof -i", "Network", "Show apps using network"),
     ("ssh", "Network", "Connect to remote server"),
     ("sudo apt update && sudo apt upgrade", "System", "Update Debian/Ubuntu packages"),
@@ -35,17 +36,30 @@ pub const RECIPES: &[(&str, &str, &str)] = &[
     ("sudo pacman -S", "System", "Install a pacman package"),
     ("sudo dnf upgrade", "System", "Update Fedora/RHEL packages"),
     ("sudo dnf install", "System", "Install a dnf package"),
+    ("sudo apk update && sudo apk upgrade", "System", "Update Alpine Linux packages"),
+    ("sudo zypper update", "System", "Update openSUSE packages"),
+    ("sudo xbps-install -Su", "System", "Update Void Linux packages"),
+    ("sudo pkg upgrade", "System", "Update FreeBSD packages"),
+    ("nix profile upgrade --all", "System", "Update Nix packages"),
     ("brew update && brew upgrade", "System", "Update Homebrew packages"),
     ("brew install", "System", "Install a Homebrew package"),
     ("systemctl status", "System", "Check a system service"),
     ("systemctl --user status", "System", "Check a user service"),
+    ("rc-service --list", "System", "List OpenRC services"),
+    ("launchctl list", "System", "List macOS launchd agents"),
     ("journalctl -xeu", "System", "Read recent service logs"),
     ("btop", "System", "Monitor CPU, RAM & tasks"),
     ("git status", "Git & Dev", "Show changed Git files"),
     ("git add -A && git commit -m", "Git & Dev", "Stage all & commit Git"),
     ("git log --oneline -n 15", "Git & Dev", "Recent 15 Git commits"),
+    ("just --list", "Git & Dev", "List justfile recipes"),
+    ("uv run", "Git & Dev", "Run Python project command"),
     ("docker ps -a", "Containers", "List all Docker containers"),
+    ("docker compose up -d", "Containers", "Start Compose stack"),
+    ("podman ps -a", "Containers", "List all Podman containers"),
+    ("kubectl get pods -A", "Containers", "List Kubernetes pods"),
     ("hyprctl monitors", "Desktop", "Show Hyprland displays"),
+    ("open .", "Desktop", "Open folder in Finder/GUI"),
 ];
 
 pub const PIPE_RECIPES: &[(&str, &str, &str)] = &[
@@ -55,7 +69,10 @@ pub const PIPE_RECIPES: &[(&str, &str, &str)] = &[
     ("wc -l", "Text", "Count lines of output"),
     ("sort | uniq -c | sort -nr", "Text", "Count & rank duplicates"),
     ("jq .", "Text", "Pretty-print JSON output"),
+    ("yq .", "Text", "Pretty-print YAML output"),
+    ("delta", "Text", "Syntax-highlighted diff pager"),
     ("less -R", "Text", "Scroll output page by page"),
+    ("fzf", "Text", "Fuzzy-select matching lines"),
     ("wl-copy", "Desktop", "Copy output to clipboard"),
     ("xclip -selection clipboard", "Desktop", "Copy output to clipboard"),
     ("pbcopy", "Desktop", "Copy output to clipboard"),
@@ -245,7 +262,7 @@ pub fn safety_warning(buffer: &str) -> Option<&'static str> {
                 || (matches!(cmd, "zpool" | "zfs") && args.contains(&"destroy"))
             {
                 return Some(
-                    "CAUTION: Low-level disk/partition/wipe command — double-check target device/path carefully!",
+                    "CAUTION: Low-level disk/partition/wipe command; double-check target device/path carefully!",
                 );
             }
 
@@ -301,7 +318,7 @@ pub fn safety_warning(buffer: &str) -> Option<&'static str> {
         return Some("CAUTION: World-writable permissions (`chmod 777`) expose files to all local users!");
     }
     if warn_eval {
-        return Some("CAUTION: `eval` executes dynamically constructed shell code — review carefully!");
+        return Some("CAUTION: `eval` executes dynamically constructed shell code; review carefully!");
     }
     if warn_rm {
         return Some("Heads up: `rm` deletes files permanently (consider `-i` to confirm each file).");
@@ -316,7 +333,7 @@ pub fn safety_warning(buffer: &str) -> Option<&'static str> {
         return Some("Heads up: This will immediately reboot or shut down your computer.");
     }
     if warn_priv {
-        return Some("Running with administrator (root) privileges — review carefully before executing.");
+        return Some("Running with administrator (root) privileges; review carefully before executing.");
     }
     None
 }
@@ -345,6 +362,7 @@ pub const ESSENTIALS_ORDER: &[&str] = &[
     "eza",
     "cd",
     "pwd",
+    "zoxide",
     "cp",
     "mv",
     "rm",
@@ -352,8 +370,11 @@ pub const ESSENTIALS_ORDER: &[&str] = &[
     "touch",
     "find",
     "fd",
+    "fdfind",
+    "mdfind",
     "tree",
     "cat",
+    "bat",
     "batcat",
     "less",
     "head",
@@ -363,17 +384,20 @@ pub const ESSENTIALS_ORDER: &[&str] = &[
     "sed",
     "awk",
     "jq",
+    "yq",
     "sort",
     "uniq",
     "wc",
     "cut",
     "diff",
+    "delta",
     "xargs",
     "fzf",
     "nvim",
     "nano",
     "du",
     "df",
+    "diskutil",
     "chmod",
     "chown",
     "rsync",
@@ -383,18 +407,37 @@ pub const ESSENTIALS_ORDER: &[&str] = &[
     "lazygit",
     "cargo",
     "python3",
+    "uv",
     "npm",
+    "bun",
+    "deno",
+    "just",
     "make",
     "apt",
+    "pacman",
+    "paru",
+    "yay",
+    "dnf",
+    "brew",
+    "apk",
+    "zypper",
+    "xbps-install",
+    "pkg",
+    "nix",
     "systemctl",
     "journalctl",
+    "rc-service",
+    "launchctl",
+    "service",
     "sudo",
+    "doas",
     "btop",
     "ps",
     "kill",
     "lsof",
     "free",
     "fastfetch",
+    "sw_vers",
     "flatpak",
     "ssh",
     "curl",
@@ -402,8 +445,13 @@ pub const ESSENTIALS_ORDER: &[&str] = &[
     "ping",
     "ip",
     "ss",
+    "sockstat",
     "nmcli",
     "docker",
+    "podman",
+    "kubectl",
+    "helm",
+    "terraform",
     "lazydocker",
     "tar",
     "zip",
@@ -411,14 +459,20 @@ pub const ESSENTIALS_ORDER: &[&str] = &[
     "gzip",
     "zstd",
     "hyprctl",
+    "open",
+    "xdg-open",
     "wl-copy",
     "wl-paste",
+    "pbcopy",
+    "pbpaste",
     "grim",
     "playerctl",
     "wpctl",
     "ffmpeg",
     "man",
     "tmux",
+    "caffeinate",
+    "wslpath",
     "zsh-suggestd",
 ];
 
@@ -432,6 +486,7 @@ pub const PIPE_ESSENTIALS_ORDER: &[&str] = &[
     "uniq",
     "wc",
     "jq",
+    "yq",
     "awk",
     "sed",
     "cut",
@@ -439,7 +494,10 @@ pub const PIPE_ESSENTIALS_ORDER: &[&str] = &[
     "tee",
     "xargs",
     "wl-copy",
+    "pbcopy",
+    "xclip",
     "fzf",
+    "bat",
     "batcat",
     "cat",
     "column",
@@ -448,6 +506,7 @@ pub const PIPE_ESSENTIALS_ORDER: &[&str] = &[
     "diff",
     "base64",
     "sha256sum",
+    "shasum",
     "gzip",
     "zstd",
 ];
@@ -475,8 +534,11 @@ pub fn curated_description(name: &str) -> Option<&'static str> {
         "rmdir" => Some("Remove empty folder"),
         "touch" => Some("Create empty file"),
         "ln" => Some("Create file link"),
-        "find" => Some("Find files"),
+        "find" | "fdfind" => Some("Find files"),
         "fd" => Some("Fast file finder"),
+        "mdfind" => Some("macOS Spotlight file search"),
+        "diskutil" => Some("macOS disk manager"),
+        "wslpath" => Some("Convert Windows/WSL paths"),
         "tree" => Some("Show folder tree"),
         "du" => Some("Folder disk usage"),
         "df" => Some("Free disk space"),
@@ -500,6 +562,7 @@ pub fn curated_description(name: &str) -> Option<&'static str> {
         "sed" => Some("Find and replace text"),
         "awk" | "gawk" | "mawk" => Some("Extract text columns"),
         "jq" => Some("Format or query JSON"),
+        "yq" => Some("Format or query YAML"),
         "sort" => Some("Sort text lines"),
         "uniq" => Some("Deduplicate lines"),
         "wc" => Some("Count lines & words"),
@@ -524,26 +587,32 @@ pub fn curated_description(name: &str) -> Option<&'static str> {
         "python3" | "python" => Some("Run Python"),
         "pip" | "pipx" | "uv" => Some("Manage Python packages"),
         "node" => Some("Run JavaScript"),
-        "npm" | "pnpm" | "yarn" => Some("Node package manager"),
-        "make" | "cmake" | "ninja" => Some("Build project"),
+        "npm" | "pnpm" | "yarn" | "bun" => Some("JS package manager & scripts"),
+        "deno" => Some("Deno JS/TS runtime"),
+        "make" | "cmake" | "ninja" | "just" | "task" => Some("Build or run project tasks"),
+        "terraform" => Some("Manage infrastructure"),
+        "helm" => Some("Kubernetes package manager"),
         "sqlite3" => Some("Query SQLite database"),
         "gdb" | "strace" => Some("Debug program"),
 
         // System, Packages & Monitoring
-        "apt" | "apt-get" | "pacman" | "yay" | "paru" | "dnf" | "zypper" | "brew" | "apk" => {
+        "apt" | "apt-get" | "pacman" | "yay" | "paru" | "dnf" | "zypper" | "brew" | "apk"
+        | "xbps-install" | "pkg" | "nix" | "port" | "emerge" => {
             Some("Install/update packages")
         }
-        "apt-cache" | "dpkg" | "rpm" => Some("Inspect packages"),
-        "systemctl" | "launchctl" => Some("Manage services"),
+        "apt-cache" | "dpkg" | "rpm" | "xbps-query" => Some("Inspect packages"),
+        "systemctl" | "launchctl" | "rc-service" | "service" | "sv" => Some("Manage services"),
         "journalctl" => Some("View service logs"),
-        "sudo" => Some("Run as admin"),
+        "sudo" | "doas" | "pkexec" => Some("Run as admin"),
         "btop" | "htop" | "top" => Some("System monitor"),
         "ps" => Some("List running apps"),
         "kill" | "pkill" | "killall" => Some("Stop a process"),
         "lsof" => Some("Open files & ports"),
         "free" => Some("Free & used RAM"),
         "uptime" => Some("System uptime & load"),
-        "fastfetch" => Some("System info summary"),
+        "fastfetch" | "sw_vers" => Some("System info summary"),
+        "defaults" => Some("macOS preferences tool"),
+        "caffeinate" => Some("Keep macOS awake"),
         "flatpak" => Some("Manage Flatpak apps"),
         "dmesg" => Some("Kernel hardware logs"),
         "uname" => Some("OS & kernel info"),
@@ -556,7 +625,7 @@ pub fn curated_description(name: &str) -> Option<&'static str> {
         "wget" => Some("Download from URL"),
         "ping" => Some("Test server connection"),
         "ip" => Some("Show IPs & network"),
-        "ss" => Some("Show open ports"),
+        "ss" | "sockstat" => Some("Show open ports"),
         "nmcli" => Some("Manage Wi-Fi & network"),
         "dig" | "nslookup" | "host" => Some("Look up DNS"),
         "nmap" => Some("Scan host & ports"),
@@ -610,49 +679,52 @@ pub fn curated_description(name: &str) -> Option<&'static str> {
 
 const FILES_CMDS: &[&str] = &[
     "ls", "eza", "cd", "pwd", "cp", "mv", "rm", "mkdir", "rmdir", "touch", "ln", "find", "fd",
-    "tree", "du", "df", "chmod", "chown", "chgrp", "rsync", "yazi", "stat", "file", "lsblk",
-    "blkid", "mount", "umount", "findmnt", "dd", "sync", "truncate", "install", "realpath",
-    "readlink", "basename", "dirname", "ncdu", "pushd", "popd", "dirs",
+    "fdfind", "mdfind", "tree", "du", "df", "diskutil", "chmod", "chown", "chgrp", "rsync",
+    "yazi", "stat", "file", "lsblk", "blkid", "mount", "umount", "findmnt", "dd", "sync",
+    "truncate", "install", "realpath", "readlink", "basename", "dirname", "ncdu", "pushd",
+    "popd", "dirs", "wslpath",
 ];
 
 const TEXT_CMDS: &[&str] = &[
     "rg", "grep", "egrep", "fgrep", "cat", "batcat", "bat", "less", "more", "head", "tail", "sed",
     "awk", "gawk", "mawk", "jq", "yq", "sort", "uniq", "wc", "cut", "tr", "tee", "diff", "cmp",
     "comm", "paste", "nl", "fold", "fmt", "column", "xargs", "strings", "xxd", "hexdump", "nvim",
-    "vim", "vi", "nano", "fzf", "iconv", "dos2unix", "base64",
+    "vim", "vi", "nano", "fzf", "iconv", "dos2unix", "base64", "delta",
 ];
 
 const GIT_DEV_CMDS: &[&str] = &[
     "git", "gh", "lazygit", "delta", "cargo", "rustc", "rustup", "clippy-driver", "python3",
-    "python", "pip", "pipx", "uv", "node", "npm", "npx", "pnpm", "yarn", "bun", "go", "gcc",
-    "g++", "clang", "clang++", "make", "cmake", "ninja", "meson", "pkg-config", "gdb", "lldb",
-    "valgrind", "strace", "ltrace", "sqlite3", "psql", "shellcheck", "shfmt", "claude", "codex",
-    "opencode",
+    "python", "pip", "pipx", "uv", "poetry", "pdm", "node", "npm", "npx", "pnpm", "yarn", "bun",
+    "deno", "go", "gcc", "g++", "clang", "clang++", "make", "cmake", "ninja", "meson", "just",
+    "task", "pkg-config", "gdb", "lldb", "valgrind", "strace", "ltrace", "sqlite3", "psql",
+    "shellcheck", "shfmt", "terraform", "claude", "codex", "opencode",
 ];
 
 const SYSTEM_CMDS: &[&str] = &[
     "apt", "apt-get", "apt-cache", "dpkg", "pacman", "yay", "paru", "dnf", "yum", "rpm",
-    "zypper", "brew", "apk", "systemctl", "journalctl", "launchctl", "sudo", "btop", "htop",
-    "top", "ps", "kill", "pkill", "killall", "pgrep", "lsof", "free", "uptime", "fastfetch",
-    "flatpak", "snap", "loginctl", "hostnamectl", "timedatectl", "coredumpctl", "systemd-analyze",
-    "busctl", "dkms", "dmesg", "uname", "lscpu", "lspci", "lsusb", "lsmod", "modinfo", "modprobe",
-    "sysctl", "su", "passwd", "id", "who", "whoami", "users", "groups", "crontab", "reboot",
-    "poweroff", "shutdown", "sensors", "nvidia-smi", "fwupdmgr", "nix", "update-initramfs",
-    "env", "printenv", "watch", "timeout", "time", "clear", "reset", "sleep", "man", "apropos",
+    "zypper", "brew", "apk", "xbps-install", "xbps-query", "xbps-remove", "pkg", "port",
+    "emerge", "systemctl", "journalctl", "launchctl", "rc-service", "service", "sv", "sudo",
+    "doas", "pkexec", "btop", "htop", "top", "ps", "kill", "pkill", "killall", "pgrep", "lsof",
+    "free", "uptime", "fastfetch", "sw_vers", "defaults", "caffeinate", "flatpak", "snap",
+    "loginctl", "hostnamectl", "timedatectl", "coredumpctl", "systemd-analyze", "busctl", "dkms",
+    "dmesg", "uname", "lscpu", "lspci", "lsusb", "lsmod", "modinfo", "modprobe", "sysctl", "su",
+    "passwd", "id", "who", "whoami", "users", "groups", "crontab", "reboot", "poweroff",
+    "shutdown", "sensors", "nvidia-smi", "fwupdmgr", "nix", "update-initramfs", "env",
+    "printenv", "watch", "timeout", "time", "clear", "reset", "sleep", "man", "apropos",
     "whatis", "tmux", "screen", "zsh", "bash", "sh", "fish", "zoxide", "zsh-suggestd",
     "sha256sum", "shasum", "md5sum", "sha512sum",
 ];
 
 const NETWORK_CMDS: &[&str] = &[
-    "ssh", "scp", "sftp", "ssh-keygen", "ssh-copy-id", "sshfs", "curl", "wget", "http", "ping",
-    "ip", "ss", "nmcli", "nmtui", "dig", "nslookup", "host", "whois", "traceroute", "tracepath",
-    "mtr", "nc", "netcat", "socat", "nmap", "tcpdump", "iw", "rfkill", "ethtool", "arp",
-    "iptables", "nft", "ufw", "tailscale", "wg", "wg-quick",
+    "ssh", "scp", "sftp", "ssh-keygen", "ssh-copy-id", "sshfs", "mosh", "curl", "wget", "http",
+    "ping", "ip", "ss", "sockstat", "nmcli", "nmtui", "dig", "nslookup", "host", "whois",
+    "traceroute", "tracepath", "mtr", "nc", "netcat", "socat", "nmap", "tcpdump", "iw", "rfkill",
+    "ethtool", "arp", "iptables", "nft", "ufw", "tailscale", "wg", "wg-quick",
 ];
 
 const CONTAINER_CMDS: &[&str] = &[
-    "docker", "docker-compose", "lazydocker", "podman", "buildah", "skopeo", "kubectl", "helm",
-    "k9s", "ctr", "containerd", "runc", "bwrap", "distrobox",
+    "docker", "docker-compose", "lazydocker", "podman", "buildah", "skopeo", "kubectl", "kubectx",
+    "kubens", "helm", "k9s", "ctr", "containerd", "runc", "bwrap", "distrobox", "distrobox-enter",
 ];
 
 const ARCHIVE_CMDS: &[&str] = &[
@@ -663,9 +735,10 @@ const ARCHIVE_CMDS: &[&str] = &[
 const DESKTOP_CMDS: &[&str] = &[
     "hyprctl", "hyprpm", "hyprsunset", "hyprpicker", "foot", "footclient", "kitty", "alacritty",
     "wezterm", "fuzzel", "grim", "slurp", "swappy", "wl-copy", "wl-paste", "xclip", "xsel",
-    "pbcopy", "pbpaste", "open", "xdg-open", "ffmpeg", "ffprobe", "ffplay", "playerctl", "wpctl",
-    "pactl", "pavucontrol", "pulsemixer", "ddcutil", "brightnessctl", "mpv", "vlc", "feh", "imv",
-    "chafa", "convert", "magick", "identify", "cbonsai", "cmatrix", "weatherspect", "spotify",
+    "pbcopy", "pbpaste", "open", "xdg-open", "wslview", "ffmpeg", "ffprobe", "ffplay",
+    "playerctl", "wpctl", "pactl", "pavucontrol", "pulsemixer", "ddcutil", "brightnessctl", "mpv",
+    "vlc", "feh", "imv", "chafa", "convert", "magick", "identify", "cbonsai", "cmatrix",
+    "weatherspect", "spotify",
 ];
 
 pub fn classify_command(name: &str, desc: &str, is_builtin: bool) -> (&'static str, bool) {
@@ -800,20 +873,21 @@ const PIPE_STDIN_ALLOW: &[&str] = &[
     "chafa", "xargs", "wl-copy", "xclip", "xsel", "pbcopy", "sh", "bash", "zsh", "python3",
     "python",
     "perl", "bc", "sqlite3", "notify-send", "base64", "md5sum", "sha1sum", "sha256sum",
-    "sha512sum", "b2sum", "cksum", "openssl", "gzip", "gunzip", "zcat", "bzip2", "bunzip2", "xz",
+    "sha512sum", "b2sum", "cksum", "shasum", "openssl", "gzip", "gunzip", "zcat", "bzip2", "bunzip2", "xz",
     "unxz", "zstd", "unzstd", "pzstd", "lz4", "tar", "cpio", "curl", "nc", "netcat", "socat",
-    "ssh", "docker", "ffmpeg", "sox", "convert", "magick",
+    "ssh", "docker", "podman", "kubectl", "ffmpeg", "sox", "convert", "magick", "wslpath",
 ];
 
 const NO_PIPE_STDIN: &[&str] = &[
-    "cd", "pwd", "ls", "eza", "fd", "find", "mkdir", "rmdir", "rm", "mv", "cp", "ln", "touch",
-    "clear", "reset", "reboot", "poweroff", "shutdown", "halt", "fastfetch", "btop", "htop",
-    "top", "ping", "man", "git", "cargo", "rustc", "systemctl", "journalctl", "hyprctl",
-    "foot", "footclient", "firefox", "firefox-esr", "spotify", "nvim", "vim", "vi", "nano",
-    "tmux", "screen", "export", "unset", "alias", "unalias", "source", "which", "whence",
-    "type", "exit", "return", "sleep", "kill", "pkill", "killall", "yazi", "lazygit",
-    "lazydocker", "apt", "apt-get", "dpkg", "pacman", "yay", "paru", "dnf", "zypper", "brew",
-    "apk", "df", "du", "ps", "ss", "ip", "nmcli", "open", "xdg-open",
+    "cd", "pwd", "ls", "eza", "fd", "fdfind", "find", "mdfind", "mkdir", "rmdir", "rm", "mv",
+    "cp", "ln", "touch", "clear", "reset", "reboot", "poweroff", "shutdown", "halt", "fastfetch",
+    "btop", "htop", "top", "ping", "man", "git", "cargo", "rustc", "systemctl", "journalctl",
+    "rc-service", "service", "sv", "launchctl", "hyprctl", "foot", "footclient", "firefox",
+    "firefox-esr", "spotify", "nvim", "vim", "vi", "nano", "tmux", "screen", "export", "unset",
+    "alias", "unalias", "source", "which", "whence", "type", "exit", "return", "sleep", "kill",
+    "pkill", "killall", "yazi", "lazygit", "lazydocker", "apt", "apt-get", "dpkg", "pacman",
+    "yay", "paru", "dnf", "zypper", "brew", "apk", "xbps-install", "pkg", "nix", "doas", "df",
+    "du", "ps", "ss", "sockstat", "ip", "nmcli", "open", "xdg-open", "pbpaste",
 ];
 
 pub fn accepts_pipe_stdin(name: &str, desc: &str) -> bool {

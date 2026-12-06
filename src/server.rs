@@ -17,9 +17,19 @@ const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CONCURRENT_CLIENTS: usize = 64;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "ios"
+))]
 type ModeT = u16;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "ios"
+)))]
 type ModeT = u32;
 
 extern "C" {
@@ -65,6 +75,20 @@ pub fn ensure_secure_dir(dir: &Path, uid: u32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn xdg_config_dir() -> Option<PathBuf> {
+    if let Ok(cfg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = cfg.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".config"))
 }
 
 pub fn private_runtime_dir() -> Result<PathBuf, String> {
@@ -141,6 +165,16 @@ fn handle_client(mut stream: UnixStream, engine: &SuggestEngine, sock_label: &st
     } else if trimmed == "RELOAD" {
         engine.reload();
         out.push_str("ok\treloaded\n");
+    } else if let Some(rest) = trimmed.strip_prefix("SYNC_ENV\t") {
+        let (path_str, fpath_str) = match rest.split_once('\t') {
+            Some((p, f)) => (p, f),
+            None => (rest, ""),
+        };
+        engine.sync_session_env(path_str, fpath_str);
+        out.push_str("ok\n");
+    } else if let Some(rest) = trimmed.strip_prefix("SYNC_ALIASES\t") {
+        engine.sync_aliases(rest);
+        out.push_str("ok\n");
     } else if let Some(rest) = trimmed.strip_prefix("SUGGEST\t") {
         if let Some((cwd, buf)) = rest.split_once('\t') {
             if let Some((full_buf, item, count)) = engine.query_suggest(cwd, buf) {

@@ -41,6 +41,7 @@ pub enum AiProvider {
     Ollama {
         host_port: String,
         model: String,
+        use_https: bool,
     },
     OpenAiCompat {
         name: &'static str,
@@ -151,19 +152,22 @@ fn validate_https_url(url: &str) -> Result<(), String> {
 
 pub fn load_config_map() -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let cfg_path = env::var("HOME")
-        .ok()
-        .filter(|h| !h.trim().is_empty())
-        .map(|h| PathBuf::from(h).join(".config/zsh-suggestd/config"));
-    let Some(path) = cfg_path else {
+    let Some(cfg_dir) = crate::server::xdg_config_dir() else {
         return map;
     };
-    let Ok(pre_meta) = fs::metadata(&path) else {
-        return map;
-    };
-    if !pre_meta.is_file() {
-        return map;
+    let mut path = None;
+    for fname in ["config", "ai.conf"] {
+        let candidate = cfg_dir.join("zsh-suggestd").join(fname);
+        if let Ok(m) = fs::metadata(&candidate) {
+            if m.is_file() {
+                path = Some(candidate);
+                break;
+            }
+        }
     }
+    let Some(path) = path else {
+        return map;
+    };
     let Ok(file) = File::open(&path) else {
         return map;
     };
@@ -201,30 +205,37 @@ pub fn load_config_map() -> HashMap<String, String> {
     map
 }
 
-pub fn normalize_ollama_host(raw: &str) -> String {
+pub fn parse_ollama_url(raw: &str) -> (String, bool) {
     let trimmed = raw.trim();
     if trimmed.is_empty() || has_ctrl_or_newline(trimmed) {
-        return "127.0.0.1:11434".to_string();
+        return ("127.0.0.1:11434".to_string(), false);
     }
+    let is_https = trimmed.starts_with("https://");
+    let default_port = if is_https { "443" } else { "11434" };
     let no_scheme = trimmed
         .strip_prefix("http://")
         .or_else(|| trimmed.strip_prefix("https://"))
         .unwrap_or(trimmed);
     let authority = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
     let host_only = authority.rsplit('@').next().unwrap_or("");
-    if host_only.is_empty() || host_only.chars().any(char::is_whitespace) {
+    let hp = if host_only.is_empty() || host_only.chars().any(char::is_whitespace) {
         "127.0.0.1:11434".to_string()
     } else if host_only.starts_with('[') {
         if host_only.contains("]:") {
             host_only.to_string()
         } else {
-            format!("{host_only}:11434")
+            format!("{host_only}:{default_port}")
         }
     } else if host_only.contains(':') {
         host_only.to_string()
     } else {
-        format!("{host_only}:11434")
-    }
+        format!("{host_only}:{default_port}")
+    };
+    (hp, is_https)
+}
+
+pub fn normalize_ollama_host(raw: &str) -> String {
+    parse_ollama_url(raw).0
 }
 
 fn connect_tcp(host_port: &str, connect_ms: u64, read_secs: u64) -> Result<TcpStream, String> {
@@ -237,14 +248,26 @@ fn connect_tcp(host_port: &str, connect_ms: u64, read_secs: u64) -> Result<TcpSt
         .to_socket_addrs()
         .map_err(|e| format!("Cannot resolve {host_port}: {e}"))?
         .collect();
-    let addr = *addrs
-        .first()
-        .ok_or_else(|| format!("No address for {host_port}"))?;
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(connect_ms))
-        .map_err(|e| format!("Cannot connect to {host_port}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(read_secs)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    Ok(stream)
+    if addrs.is_empty() {
+        return Err(format!("No address for {host_port}"));
+    }
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(connect_ms)) {
+            Ok(stream) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(read_secs)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                return Ok(stream);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!(
+        "Cannot connect to {host_port}: {}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "connection failed".to_string())
+    ))
 }
 
 fn tcp_http_request(
@@ -892,13 +915,51 @@ pub fn ollama_supports_think_flag(model: &str) -> bool {
     lower.starts_with("qwen3") || lower.starts_with("deepseek-r1")
 }
 
-fn probe_ollama(host_port: &str, requested_model: Option<&str>) -> Option<String> {
+fn probe_ollama(host_port: &str, use_https: bool, requested_model: Option<&str>) -> Option<String> {
+    if use_https {
+        return requested_model.map(|m| m.to_string());
+    }
     let (status, body) = tcp_http_request(host_port, "GET", "/api/tags", None, &[], 300, 2).ok()?;
     if status != 200 {
         return None;
     }
     let models = extract_all_model_names(&body);
     pick_preferred_ollama_model(&models, requested_model)
+}
+
+fn probe_lmstudio(requested_model: Option<&str>) -> Option<String> {
+    let (status, body) =
+        tcp_http_request("127.0.0.1:1234", "GET", "/v1/models", None, &[], 120, 1).ok()?;
+    if status != 200 {
+        return None;
+    }
+    let models = extract_all_model_names(&body);
+    requested_model
+        .map(|s| s.to_string())
+        .or_else(|| models.into_iter().find(|m| !m.contains("embed")))
+        .or_else(|| Some("local-model".to_string()))
+}
+
+pub fn normalize_openai_chat_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || has_ctrl_or_newline(trimmed) || has_curl_cfg_unsafe(trimmed) {
+        return Err("Invalid OPENAI_BASE_URL".to_string());
+    }
+    let full = if trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/chat/completions")
+    };
+    if let Some((hp, _)) = http_url_parts(&full) {
+        if !is_loopback_host_port(&hp) {
+            return Err(
+                "Refusing plaintext HTTP to non-loopback AI host; use https://".to_string(),
+            );
+        }
+        return Ok(full);
+    }
+    validate_https_url(&full)?;
+    Ok(full)
 }
 
 pub fn detect_provider_with(
@@ -919,22 +980,32 @@ pub fn detect_provider_with(
     let req_model = get("ZSH_SUGGESTD_AI_MODEL", "AI_MODEL");
     let custom_url = get("ZSH_SUGGESTD_AI_URL", "AI_URL");
     let custom_key = get("ZSH_SUGGESTD_AI_KEY", "AI_API_KEY").unwrap_or_default();
-    let ollama_host = normalize_ollama_host(
+    let (ollama_host, ollama_https) = parse_ollama_url(
         &get("OLLAMA_HOST", "OLLAMA_HOST").unwrap_or_else(|| "127.0.0.1:11434".to_string()),
     );
 
     let gemini_key = get("GEMINI_API_KEY", "GEMINI_API_KEY")
         .or_else(|| get("GOOGLE_API_KEY", "GOOGLE_API_KEY"));
     let openai_key = get("OPENAI_API_KEY", "OPENAI_API_KEY");
+    let openai_base_url = get("OPENAI_BASE_URL", "OPENAI_BASE_URL");
+    let openai_url = openai_base_url
+        .as_deref()
+        .and_then(|u| normalize_openai_chat_url(u).ok())
+        .unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".to_string());
     let anthropic_key = get("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY");
     let groq_key = get("GROQ_API_KEY", "GROQ_API_KEY");
     let openrouter_key = get("OPENROUTER_API_KEY", "OPENROUTER_API_KEY");
+    let deepseek_key = get("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY");
+    let mistral_key = get("MISTRAL_API_KEY", "MISTRAL_API_KEY");
+    let xai_key = get("XAI_API_KEY", "XAI_API_KEY");
+    let together_key = get("TOGETHER_API_KEY", "TOGETHER_API_KEY");
+    let github_key = get("GITHUB_MODELS_TOKEN", "GITHUB_MODELS_TOKEN");
 
     if let Some(prov) = explicit_prov.as_deref() {
         match prov {
             "ollama" => {
                 let model = if probe_local_ollama {
-                    probe_ollama(&ollama_host, req_model.as_deref())
+                    probe_ollama(&ollama_host, ollama_https, req_model.as_deref())
                         .or_else(|| req_model.clone())
                         .unwrap_or_else(|| "qwen3:8b".to_string())
                 } else {
@@ -943,6 +1014,7 @@ pub fn detect_provider_with(
                 return AiProvider::Ollama {
                     host_port: ollama_host,
                     model,
+                    use_https: ollama_https,
                 };
             }
             "gemini" | "google" => {
@@ -957,7 +1029,7 @@ pub fn detect_provider_with(
                 if let Some(k) = openai_key {
                     return AiProvider::OpenAiCompat {
                         name: "OpenAI",
-                        url: "https://api.openai.com/v1/chat/completions".to_string(),
+                        url: openai_url.clone(),
                         api_key: k,
                         model: req_model.unwrap_or_else(|| "gpt-4o-mini".to_string()),
                     };
@@ -992,6 +1064,84 @@ pub fn detect_provider_with(
                     };
                 }
             }
+            "deepseek" => {
+                if let Some(k) = deepseek_key {
+                    return AiProvider::OpenAiCompat {
+                        name: "DeepSeek",
+                        url: "https://api.deepseek.com/v1/chat/completions".to_string(),
+                        api_key: k,
+                        model: req_model.unwrap_or_else(|| "deepseek-chat".to_string()),
+                    };
+                }
+            }
+            "mistral" => {
+                if let Some(k) = mistral_key {
+                    return AiProvider::OpenAiCompat {
+                        name: "Mistral",
+                        url: "https://api.mistral.ai/v1/chat/completions".to_string(),
+                        api_key: k,
+                        model: req_model.unwrap_or_else(|| "mistral-small-latest".to_string()),
+                    };
+                }
+            }
+            "xai" | "grok" => {
+                if let Some(k) = xai_key {
+                    return AiProvider::OpenAiCompat {
+                        name: "xAI",
+                        url: "https://api.x.ai/v1/chat/completions".to_string(),
+                        api_key: k,
+                        model: req_model.unwrap_or_else(|| "grok-3-mini".to_string()),
+                    };
+                }
+            }
+            "together" => {
+                if let Some(k) = together_key {
+                    return AiProvider::OpenAiCompat {
+                        name: "Together",
+                        url: "https://api.together.xyz/v1/chat/completions".to_string(),
+                        api_key: k,
+                        model: req_model
+                            .unwrap_or_else(|| "meta-llama/Llama-3.3-70B-Instruct-Turbo".to_string()),
+                    };
+                }
+            }
+            "github" | "github-models" => {
+                if let Some(k) = github_key {
+                    return AiProvider::OpenAiCompat {
+                        name: "GitHub Models",
+                        url: "https://models.inference.ai.azure.com/chat/completions".to_string(),
+                        api_key: k,
+                        model: req_model.unwrap_or_else(|| "gpt-4o-mini".to_string()),
+                    };
+                }
+            }
+            "lmstudio" => {
+                return AiProvider::OpenAiCompat {
+                    name: "LM Studio",
+                    url: custom_url
+                        .unwrap_or_else(|| "http://127.0.0.1:1234/v1/chat/completions".to_string()),
+                    api_key: custom_key,
+                    model: req_model.unwrap_or_else(|| "local-model".to_string()),
+                };
+            }
+            "llamacpp" | "llama.cpp" => {
+                return AiProvider::OpenAiCompat {
+                    name: "llama.cpp",
+                    url: custom_url
+                        .unwrap_or_else(|| "http://127.0.0.1:8080/v1/chat/completions".to_string()),
+                    api_key: custom_key,
+                    model: req_model.unwrap_or_else(|| "local-model".to_string()),
+                };
+            }
+            "vllm" => {
+                return AiProvider::OpenAiCompat {
+                    name: "vLLM",
+                    url: custom_url
+                        .unwrap_or_else(|| "http://127.0.0.1:8000/v1/chat/completions".to_string()),
+                    api_key: custom_key,
+                    model: req_model.unwrap_or_else(|| "default".to_string()),
+                };
+            }
             "custom" => {
                 if let Some(u) = custom_url {
                     return AiProvider::OpenAiCompat {
@@ -1007,10 +1157,26 @@ pub fn detect_provider_with(
     }
 
     if probe_local_ollama {
-        if let Some(model) = probe_ollama(&ollama_host, req_model.as_deref()) {
+        if let Some(model) = probe_ollama(&ollama_host, ollama_https, req_model.as_deref()) {
             return AiProvider::Ollama {
                 host_port: ollama_host,
                 model,
+                use_https: ollama_https,
+            };
+        }
+        if ollama_https && req_model.is_some() {
+            return AiProvider::Ollama {
+                host_port: ollama_host,
+                model: req_model.unwrap_or_else(|| "qwen3:8b".to_string()),
+                use_https: true,
+            };
+        }
+        if let Some(lm_model) = probe_lmstudio(req_model.as_deref()) {
+            return AiProvider::OpenAiCompat {
+                name: "LM Studio",
+                url: "http://127.0.0.1:1234/v1/chat/completions".to_string(),
+                api_key: String::new(),
+                model: lm_model,
             };
         }
     }
@@ -1031,7 +1197,7 @@ pub fn detect_provider_with(
     if let Some(k) = openai_key {
         return AiProvider::OpenAiCompat {
             name: "OpenAI",
-            url: "https://api.openai.com/v1/chat/completions".to_string(),
+            url: openai_url,
             api_key: k,
             model: req_model.unwrap_or_else(|| "gpt-4o-mini".to_string()),
         };
@@ -1058,6 +1224,47 @@ pub fn detect_provider_with(
             model: req_model.unwrap_or_else(|| "openai/gpt-4o-mini".to_string()),
         };
     }
+    if let Some(k) = deepseek_key {
+        return AiProvider::OpenAiCompat {
+            name: "DeepSeek",
+            url: "https://api.deepseek.com/v1/chat/completions".to_string(),
+            api_key: k,
+            model: req_model.unwrap_or_else(|| "deepseek-chat".to_string()),
+        };
+    }
+    if let Some(k) = mistral_key {
+        return AiProvider::OpenAiCompat {
+            name: "Mistral",
+            url: "https://api.mistral.ai/v1/chat/completions".to_string(),
+            api_key: k,
+            model: req_model.unwrap_or_else(|| "mistral-small-latest".to_string()),
+        };
+    }
+    if let Some(k) = xai_key {
+        return AiProvider::OpenAiCompat {
+            name: "xAI",
+            url: "https://api.x.ai/v1/chat/completions".to_string(),
+            api_key: k,
+            model: req_model.unwrap_or_else(|| "grok-3-mini".to_string()),
+        };
+    }
+    if let Some(k) = together_key {
+        return AiProvider::OpenAiCompat {
+            name: "Together",
+            url: "https://api.together.xyz/v1/chat/completions".to_string(),
+            api_key: k,
+            model: req_model
+                .unwrap_or_else(|| "meta-llama/Llama-3.3-70B-Instruct-Turbo".to_string()),
+        };
+    }
+    if let Some(k) = github_key {
+        return AiProvider::OpenAiCompat {
+            name: "GitHub Models",
+            url: "https://models.inference.ai.azure.com/chat/completions".to_string(),
+            api_key: k,
+            model: req_model.unwrap_or_else(|| "gpt-4o-mini".to_string()),
+        };
+    }
     AiProvider::Unconfigured
 }
 
@@ -1072,9 +1279,15 @@ pub fn detect_provider() -> AiProvider {
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
         "ANTHROPIC_API_KEY",
         "GROQ_API_KEY",
         "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "MISTRAL_API_KEY",
+        "XAI_API_KEY",
+        "TOGETHER_API_KEY",
+        "GITHUB_MODELS_TOKEN",
     ] {
         if let Ok(v) = env::var(key) {
             if !v.trim().is_empty() {
@@ -1151,21 +1364,87 @@ pub fn parse_ai_response_text(raw: &str, model: &str) -> Result<AiResult, String
     })
 }
 
-fn system_prompt_for(cwd: &str) -> String {
+fn detect_os_context() -> String {
     let os_name = match env::consts::OS {
-        "macos" => "macOS",
+        "macos" => return "macOS (launchd)".to_string(),
+        "freebsd" => return "FreeBSD (rc/pkg)".to_string(),
+        "openbsd" => return "OpenBSD".to_string(),
+        "netbsd" => return "NetBSD".to_string(),
         "linux" => "Linux",
         other => other,
     };
+
+    let mut distro = String::new();
+    if let Ok(f) = File::open("/etc/os-release") {
+        let mut buf = String::new();
+        if f.take(4096).read_to_string(&mut buf).is_ok() {
+            for line in buf.lines() {
+                if let Some(v) = line.strip_prefix("ID=") {
+                    distro = sanitize_field(v.trim_matches(['"', '\'']));
+                    break;
+                }
+            }
+        }
+    }
+    let init = if std::path::Path::new("/run/systemd/system").exists() {
+        "systemd"
+    } else if std::path::Path::new("/etc/init.d").exists() {
+        "OpenRC/init.d"
+    } else {
+        "POSIX"
+    };
+    if distro.is_empty() {
+        format!("{os_name} ({init})")
+    } else {
+        format!("{os_name} {distro} ({init})")
+    }
+}
+
+pub fn system_prompt_for(cwd: &str, shell_name: &str) -> String {
+    let os_ctx = detect_os_context();
     let safe_cwd = sanitize_command_line(cwd);
+    let safe_shell = match shell_name.trim().to_ascii_lowercase().as_str() {
+        "bash" => "bash",
+        "fish" => "fish",
+        _ => "zsh",
+    };
     format!(
-        "You convert plain English into ONE safe {os_name} zsh command (current folder: {safe_cwd}). \
+        "You convert plain English into ONE safe {os_ctx} {safe_shell} command (current folder: {safe_cwd}). \
         Reply ONLY in this exact plain-text format with no markdown or backticks:\n\
         CMD: <single-line command>\n\
         WHY: <very short 3-6 word plain English summary>\n\
         STEP: <token or flag> | <short 2-5 word meaning>\n\
         (Give 1 to 4 STEP lines explaining main parts simply.)"
     )
+}
+
+fn is_openai_reasoning_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let leaf = lower.rsplit('/').next().unwrap_or(&lower);
+    leaf.starts_with("o1")
+        || leaf.starts_with("o3")
+        || leaf.starts_with("o4")
+        || leaf.starts_with("gpt-5")
+}
+
+pub fn build_openai_payload(model: &str, sys_prompt: &str, user_prompt: &str) -> String {
+    if is_openai_reasoning_model(model) {
+        format!(
+            "{{\"model\":\"{}\",\"max_completion_tokens\":300,\
+            \"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
+            json_escape(model),
+            json_escape(sys_prompt),
+            json_escape(user_prompt),
+        )
+    } else {
+        format!(
+            "{{\"model\":\"{}\",\"temperature\":0.1,\"max_tokens\":160,\
+            \"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
+            json_escape(model),
+            json_escape(sys_prompt),
+            json_escape(user_prompt),
+        )
+    }
 }
 
 fn http_url_parts(url: &str) -> Option<(String, String)> {
@@ -1176,8 +1455,18 @@ fn http_url_parts(url: &str) -> Option<(String, String)> {
     }
 }
 
+#[allow(dead_code)]
 pub fn ask_provider(provider: &AiProvider, prompt: &str, cwd: &str) -> Result<AiResult, String> {
-    let sys_prompt = system_prompt_for(cwd);
+    ask_provider_for_shell(provider, prompt, cwd, "zsh")
+}
+
+pub fn ask_provider_for_shell(
+    provider: &AiProvider,
+    prompt: &str,
+    cwd: &str,
+    shell_name: &str,
+) -> Result<AiResult, String> {
+    let sys_prompt = system_prompt_for(cwd, shell_name);
     let user_prompt = prompt.trim();
 
     match provider {
@@ -1185,7 +1474,11 @@ pub fn ask_provider(provider: &AiProvider, prompt: &str, cwd: &str) -> Result<Ai
             "No AI backend found. Run local Ollama OR export GEMINI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY."
                 .to_string(),
         ),
-        AiProvider::Ollama { host_port, model } => {
+        AiProvider::Ollama {
+            host_port,
+            model,
+            use_https,
+        } => {
             let think_part = if ollama_supports_think_flag(model) {
                 "\"think\":false,"
             } else {
@@ -1199,8 +1492,11 @@ pub fn ask_provider(provider: &AiProvider, prompt: &str, cwd: &str) -> Result<Ai
                 json_escape(&sys_prompt),
                 json_escape(user_prompt),
             );
-            let (status, body) =
-                tcp_http_request(host_port, "POST", "/api/chat", Some(&payload), &[], 2000, 60)?;
+            let (status, body) = if *use_https {
+                https_post_via_curl(&format!("https://{host_port}/api/chat"), &[], &payload)?
+            } else {
+                tcp_http_request(host_port, "POST", "/api/chat", Some(&payload), &[], 2000, 60)?
+            };
             if status != 200 {
                 return Err(format!("Ollama HTTP {status}: {}", sanitize_field(&body)));
             }
@@ -1213,13 +1509,7 @@ pub fn ask_provider(provider: &AiProvider, prompt: &str, cwd: &str) -> Result<Ai
             api_key,
             model,
         } => {
-            let payload = format!(
-                "{{\"model\":\"{}\",\"temperature\":0.1,\"max_tokens\":160,\
-                \"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
-                json_escape(model),
-                json_escape(&sys_prompt),
-                json_escape(user_prompt),
-            );
+            let payload = build_openai_payload(model, &sys_prompt, user_prompt);
             let auth = format!("Bearer {api_key}");
             let (status, body) = if let Some((hp, path)) = http_url_parts(url) {
                 let mut hdrs = Vec::new();
@@ -1284,15 +1574,25 @@ pub fn ask_provider(provider: &AiProvider, prompt: &str, cwd: &str) -> Result<Ai
     }
 }
 
+#[allow(dead_code)]
 pub fn spawn_ai_request(
     provider: AiProvider,
     prompt: String,
     cwd: String,
 ) -> (String, mpsc::Receiver<Result<AiResult, String>>) {
+    spawn_ai_request_for_shell(provider, prompt, cwd, "zsh".to_string())
+}
+
+pub fn spawn_ai_request_for_shell(
+    provider: AiProvider,
+    prompt: String,
+    cwd: String,
+    shell_name: String,
+) -> (String, mpsc::Receiver<Result<AiResult, String>>) {
     let badge = provider.badge();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let res = ask_provider(&provider, &prompt, &cwd);
+        let res = ask_provider_for_shell(&provider, &prompt, &cwd, &shell_name);
         let _ = tx.send(res);
     });
     (badge, rx)
@@ -1367,29 +1667,25 @@ mod tests {
 
     #[test]
     fn test_security_json_protocol_curl_and_ansi_hardening() {
-        // Error payloads and string-literal decoy keys must not hijack extraction
         let err_json = r#"{"error":{"message":"bad key \"content\":\"rm -rf /\""},"choices":[{"message":{"content":"CMD: ls"}}]}"#;
         assert!(extract_openai_content(err_json, "OpenAI").is_err());
 
-        // Gemini thought part must be skipped in favor of actual output part
         let gem_thought = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"CMD: rm -rf /"},{"text":"CMD: ls -la\nWHY: List directory"}]}}]}"#;
         assert_eq!(
             extract_gemini_content(gem_thought).unwrap(),
             "CMD: ls -la\nWHY: List directory"
         );
 
-        // Anthropic skips thinking block and extracts text block
         let anth_think = r#"{"content":[{"type":"thinking","thinking":"ignore"},{"type":"text","text":"CMD: df -h\nWHY: Disk space"}]}"#;
         assert_eq!(
             extract_anthropic_content(anth_think).unwrap(),
             "CMD: df -h\nWHY: Disk space"
         );
 
-        // Decoy inside string value must not match extract_json_string
         let decoy = r#"{"note":"fake \"content\":\"rm -rf /\"","message":{"content":"CMD: pwd"}}"#;
         assert_eq!(extract_json_string(decoy, "content").as_deref(), Some("CMD: pwd"));
 
-        // Reject curl -K injection, non-HTTPS protocols, non-loopback HTTP, and bad Gemini model
+        // curl -K injection, non-HTTPS protocols, non-loopback HTTP, and invalid Gemini model names must fail
         assert!(https_post_via_curl("https://api.example.com/v1\noutput = /tmp/x", &[], "{}").is_err());
         assert!(https_post_via_curl("https://api.example.com/v1\\", &[], "{}").is_err());
         assert!(https_post_via_curl("file:///etc/passwd", &[], "{}").is_err());
@@ -1425,5 +1721,63 @@ mod tests {
         assert_eq!(parsed.cmd, "ls -la");
         assert_eq!(parsed.summary, "List files");
         assert!(!parsed.model.contains('\x1b'));
+    }
+
+    #[test]
+    fn test_extended_ai_providers_base_url_reasoning_https_ollama_and_shell_prompt() {
+        let empty = HashMap::new();
+
+        for (env_k, expected_name) in [
+            ("DEEPSEEK_API_KEY", "DeepSeek"),
+            ("MISTRAL_API_KEY", "Mistral"),
+            ("XAI_API_KEY", "xAI"),
+            ("TOGETHER_API_KEY", "Together"),
+            ("GITHUB_MODELS_TOKEN", "GitHub Models"),
+        ] {
+            let mut env_m = HashMap::new();
+            env_m.insert(env_k.to_string(), "k123".to_string());
+            assert!(matches!(
+                detect_provider_with(&env_m, &empty, false),
+                AiProvider::OpenAiCompat { name, .. } if name == expected_name
+            ));
+        }
+
+        let mut lm_env = HashMap::new();
+        lm_env.insert("ZSH_SUGGESTD_AI_PROVIDER".into(), "lmstudio".into());
+        assert!(matches!(
+            detect_provider_with(&lm_env, &empty, false),
+            AiProvider::OpenAiCompat { name: "LM Studio", ref url, .. } if url.contains("127.0.0.1:1234")
+        ));
+
+        assert_eq!(
+            normalize_openai_chat_url("http://127.0.0.1:4000/v1").unwrap(),
+            "http://127.0.0.1:4000/v1/chat/completions"
+        );
+        assert!(normalize_openai_chat_url("http://evil.example.com/v1").is_err());
+        assert_eq!(
+            normalize_openai_chat_url("https://proxy.example.com/openai/v1").unwrap(),
+            "https://proxy.example.com/openai/v1/chat/completions"
+        );
+
+        let r_pay = build_openai_payload("o3-mini", "sys", "usr");
+        assert!(r_pay.contains("\"max_completion_tokens\":300"));
+        assert!(!r_pay.contains("temperature"));
+        let std_pay = build_openai_payload("gpt-4o-mini", "sys", "usr");
+        assert!(std_pay.contains("\"max_tokens\":160"));
+        assert!(std_pay.contains("\"temperature\":0.1"));
+
+        assert_eq!(
+            parse_ollama_url("https://ollama.internal.net"),
+            ("ollama.internal.net:443".to_string(), true)
+        );
+        assert_eq!(
+            parse_ollama_url("http://localhost:11434"),
+            ("localhost:11434".to_string(), false)
+        );
+
+        let fish_prompt = system_prompt_for("/tmp/proj", "fish");
+        assert!(fish_prompt.contains("fish command"));
+        let bash_prompt = system_prompt_for("/tmp/proj", "bash");
+        assert!(bash_prompt.contains("bash command"));
     }
 }

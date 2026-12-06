@@ -37,7 +37,10 @@ fn writeln_out(s: &str) {
 }
 
 const ZSH_PLUGIN_SRC: &str = include_str!("../contrib/zsh-suggestd.zsh");
+const BASH_PLUGIN_SRC: &str = include_str!("../contrib/zsh-suggestd.bash");
+const FISH_PLUGIN_SRC: &str = include_str!("../contrib/zsh-suggestd.fish");
 const SYSTEMD_UNIT_SRC: &str = include_str!("../contrib/zsh-suggestd.service");
+const LAUNCHD_PLIST_SRC: &str = include_str!("../contrib/com.zsh-suggestd.daemon.plist");
 
 fn render_systemd_unit(exe: Option<&std::path::Path>) -> String {
     if let Some(p) = exe {
@@ -60,13 +63,37 @@ fn render_systemd_unit(exe: Option<&std::path::Path>) -> String {
     SYSTEMD_UNIT_SRC.to_string()
 }
 
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_launchd_plist(exe: Option<&std::path::Path>) -> String {
+    let bin_path = exe
+        .filter(|p| p.is_absolute())
+        .and_then(|p| p.to_str())
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .unwrap_or("/usr/local/bin/zsh-suggestd");
+    LAUNCHD_PLIST_SRC.replace("__ZSH_SUGGESTD_BIN__", &xml_escape(bin_path))
+}
+
 fn usage_text() -> &'static str {
     "Usage:\n  \
      zsh-suggestd daemon\n  \
      zsh-suggestd status\n  \
      zsh-suggestd reload\n  \
-     zsh-suggestd init <zsh|systemd>\n  \
-     zsh-suggestd tui [--cwd <dir>] [--initial <buf>]\n  \
+     zsh-suggestd init <zsh|bash|fish|systemd|launchd>\n  \
+     zsh-suggestd tui [--shell <zsh|bash|fish>] [--ascii] [--no-color] [--cwd <dir>] [--initial <buf>]\n  \
      zsh-suggestd suggest [--cwd <dir>] <buffer>\n  \
      zsh-suggestd list [--cwd <dir>] <buffer>\n  \
      zsh-suggestd picker-list [--cwd <dir>] --kind <flag|subcmd|value|target> <buffer>\n  \
@@ -83,6 +110,19 @@ fn print_usage() {
     eprintln!("{}", usage_text());
 }
 
+fn absolutize_cwd(raw: String) -> String {
+    let p = std::path::Path::new(&raw);
+    if p.is_absolute() {
+        return raw;
+    }
+    env::current_dir()
+        .map(|cur| {
+            let joined = if raw == "." { cur } else { cur.join(p) };
+            joined.to_string_lossy().to_string()
+        })
+        .unwrap_or(raw)
+}
+
 fn parse_query_args(args: &[String]) -> (String, String) {
     let mut cwd = env::current_dir()
         .map(|p| p.to_string_lossy().to_string())
@@ -91,7 +131,7 @@ fn parse_query_args(args: &[String]) -> (String, String) {
     let mut i = 0usize;
     while i < args.len() {
         if args[i] == "--cwd" && i + 1 < args.len() {
-            cwd = args[i + 1].clone();
+            cwd = absolutize_cwd(args[i + 1].clone());
             i += 2;
             continue;
         }
@@ -117,9 +157,12 @@ fn main() {
         }
         "init" => match args.get(2).map(|s| s.as_str()) {
             Some("zsh") => write_out(ZSH_PLUGIN_SRC),
+            Some("bash") => write_out(BASH_PLUGIN_SRC),
+            Some("fish") => write_out(FISH_PLUGIN_SRC),
             Some("systemd") => write_out(&render_systemd_unit(env::current_exe().ok().as_deref())),
+            Some("launchd") => write_out(&render_launchd_plist(env::current_exe().ok().as_deref())),
             _ => {
-                eprintln!("Usage: zsh-suggestd init <zsh|systemd>");
+                eprintln!("Usage: zsh-suggestd init <zsh|bash|fish|systemd|launchd>");
                 process::exit(2);
             }
         },
@@ -198,7 +241,7 @@ fn main() {
             let mut i = 2usize;
             while i < args.len() {
                 if args[i] == "--cwd" && i + 1 < args.len() {
-                    cwd = args[i + 1].clone();
+                    cwd = absolutize_cwd(args[i + 1].clone());
                     i += 2;
                 } else if args[i] == "--kind" && i + 1 < args.len() {
                     kind = args[i + 1].clone();
@@ -257,7 +300,7 @@ fn main() {
             let mut i = 2usize;
             while i < args.len() {
                 if args[i] == "--cwd" && i + 1 < args.len() {
-                    cwd = args[i + 1].clone();
+                    cwd = absolutize_cwd(args[i + 1].clone());
                     i += 2;
                 } else if args[i] == "--prev" && i + 1 < args.len() {
                     prev_cmd = args[i + 1].clone();
@@ -418,19 +461,30 @@ fn main() {
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".to_string());
             let mut initial = String::new();
+            let mut shell = "zsh".to_string();
+            let mut render_opts = tui::render::RenderOptions::from_env();
             let mut i = 2usize;
             while i < args.len() {
                 if args[i] == "--cwd" && i + 1 < args.len() {
-                    cwd = args[i + 1].clone();
+                    cwd = absolutize_cwd(args[i + 1].clone());
                     i += 2;
                 } else if args[i] == "--initial" && i + 1 < args.len() {
                     initial = args[i + 1].clone();
                     i += 2;
+                } else if args[i] == "--shell" && i + 1 < args.len() {
+                    shell = args[i + 1].clone();
+                    i += 2;
+                } else if args[i] == "--ascii" {
+                    render_opts.ascii = true;
+                    i += 1;
+                } else if args[i] == "--no-color" {
+                    render_opts.no_color = true;
+                    i += 1;
                 } else {
                     i += 1;
                 }
             }
-            match tui::run_tui(&cwd, &initial) {
+            match tui::run_tui_with_opts(&cwd, &initial, &shell, render_opts) {
                 tui::TuiOutcome::Run(cmd) => {
                     let clean = sanitize_command_line(&cmd);
                     if clean.is_empty() {
@@ -478,5 +532,15 @@ mod tests {
 
         let bad_unit = render_systemd_unit(Some(Path::new("/tmp/bad\nExecStart=/evil")));
         assert!(bad_unit.contains("ExecStart=%h/.local/bin/zsh-suggestd daemon"));
+
+        assert!(BASH_PLUGIN_SRC.contains("_suggestd_bash_tui"));
+        assert!(FISH_PLUGIN_SRC.contains("_suggestd_fish_tui"));
+
+        let default_plist = render_launchd_plist(None);
+        assert!(default_plist.contains("<string>/usr/local/bin/zsh-suggestd</string>"));
+        let escaped_plist = render_launchd_plist(Some(Path::new("/opt/a&b<c>/bin/zsh-suggestd")));
+        assert!(escaped_plist.contains("/opt/a&amp;b&lt;c&gt;/bin/zsh-suggestd"));
+        let bad_plist = render_launchd_plist(Some(Path::new("/tmp/bad\n<key>Evil</key>")));
+        assert!(bad_plist.contains("<string>/usr/local/bin/zsh-suggestd</string>"));
     }
 }

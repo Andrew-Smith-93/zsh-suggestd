@@ -1,5 +1,5 @@
-# Preset-only Zsh autocomplete, visual Command Builder TUI, and flag cycling (zsh-suggestd)
-# Zero external process forks on normal keystrokes via native zsh/net/socket.
+# Preset-only Zsh autocomplete, command builder TUI, and inline flag cycling.
+# Uses native zsh/net/socket to avoid per-keystroke subprocess forks.
 
 zmodload zsh/net/socket 2>/dev/null || true
 
@@ -77,9 +77,27 @@ _suggestd_ensure_daemon() {
   fi
 }
 
-# Silently auto-start daemon on non-systemd setups (macOS, containers, minimal Linux)
+_suggestd_sync_env() {
+  emulate -L zsh
+  [[ -S "$_SUGGESTD_SOCK" && ! -L "$_SUGGESTD_SOCK" && -O "$_SUGGESTD_SOCK" ]] || return 0
+  whence -w zsocket >/dev/null 2>&1 || return 0
+  local safe_path="${PATH//[$'\t\r\n']/}"
+  local safe_fpath="${FPATH//[$'\t\r\n']/}"
+  local fd=""
+  if zsocket "$_SUGGESTD_SOCK" 2>/dev/null; then
+    fd="$REPLY"
+    print -r -u "$fd" -- $'SYNC_ENV\t'"$safe_path"$'\t'"$safe_fpath" 2>/dev/null || true
+    exec {fd}>&-
+  fi
+}
+
+# Auto-start daemon on non-systemd setups (macOS, containers, minimal Linux)
 if [[ -o interactive ]]; then
   _suggestd_ensure_daemon
+  (
+    setopt NO_MONITOR NO_NOTIFY
+    _suggestd_sync_env
+  ) >/dev/null 2>&1 &!
 fi
 
 typeset -gi _SUGGESTD_CYCLE_ACTIVE=0
@@ -90,8 +108,14 @@ typeset -g _SUGGESTD_CYCLE_LAST_BUF=""
 typeset -gi _SUGGESTD_CYCLE_IDX=0
 typeset -ga _SUGGESTD_CYCLE_ITEMS=()
 
-# Force zsh-autosuggestions to ONLY suggest from verified program presets (never .zsh_history)
-typeset -ga ZSH_AUTOSUGGEST_STRATEGY=(suggestd)
+# Register suggestd strategy without dropping user's existing strategies unless requested
+if [[ "${ZSH_SUGGESTD_OVERRIDE_STRATEGY:-0}" == "1" ]]; then
+  typeset -ga ZSH_AUTOSUGGEST_STRATEGY=(suggestd)
+elif (( ! ${+ZSH_AUTOSUGGEST_STRATEGY} )); then
+  typeset -ga ZSH_AUTOSUGGEST_STRATEGY=(suggestd)
+elif (( ! ${ZSH_AUTOSUGGEST_STRATEGY[(Ie)suggestd]} )); then
+  ZSH_AUTOSUGGEST_STRATEGY=(suggestd "${ZSH_AUTOSUGGEST_STRATEGY[@]}")
+fi
 typeset -ga ZSH_AUTOSUGGEST_CLEAR_WIDGETS
 ZSH_AUTOSUGGEST_CLEAR_WIDGETS+=(
   suggestd-cycle-next
@@ -106,16 +130,19 @@ _zsh_autosuggest_strategy_suggestd() {
 
   local buf="${1:-}"
   [[ -n "$buf" ]] || return 0
-  # Keep single-line TSV framing strictly intact
+  # Reject control whitespace to preserve single-line TSV framing
   [[ "$buf" == *$'\t'* || "$buf" == *$'\n'* || "$buf" == *$'\r'* ]] && return 0
-  [[ -S "$_SUGGESTD_SOCK" && ! -L "$_SUGGESTD_SOCK" && -O "$_SUGGESTD_SOCK" ]] || return 0
 
   local fd="" line=""
-  if whence -w zsocket >/dev/null 2>&1 && zsocket "$_SUGGESTD_SOCK" 2>/dev/null; then
-    fd="$REPLY"
-    print -r -u "$fd" -- $'SUGGEST\t'"${PWD//$'\t'/ }"$'\t'"$buf" 2>/dev/null || true
-    IFS='' read -r -u "$fd" -t 0.4 line 2>/dev/null || true
-    exec {fd}>&-
+  if [[ -S "$_SUGGESTD_SOCK" && ! -L "$_SUGGESTD_SOCK" && -O "$_SUGGESTD_SOCK" ]] && whence -w zsocket >/dev/null 2>&1; then
+    if zsocket "$_SUGGESTD_SOCK" 2>/dev/null; then
+      fd="$REPLY"
+      print -r -u "$fd" -- $'SUGGEST\t'"${PWD//$'\t'/ }"$'\t'"$buf" 2>/dev/null || true
+      IFS='' read -r -u "$fd" -t 0.4 line 2>/dev/null || true
+      exec {fd}>&-
+    fi
+  elif [[ "${ZSH_SUGGESTD_CLI_FALLBACK:-0}" == "1" ]] && (( $+commands[zsh-suggestd] )); then
+    line=$(command zsh-suggestd suggest --cwd "$PWD" "$buf" 2>/dev/null | head -n 1) || true
   fi
 
   local sug="${line%%$'\t'*}"
@@ -213,7 +240,7 @@ _suggestd_cycle() {
 
   local header="[${_SUGGESTD_CYCLE_IDX}/${total}] ${lbl} (${kind})"
   if [[ -n "$desc" ]]; then
-    header+="  —  ${desc}"
+    header+="  -  ${desc}"
   fi
   zle -M "${header}"$'\n'"  Alt+↓/↑ or Alt+J/K cycle · Ctrl+Space visual builder · Alt+O undo · Space keep"
 }
@@ -250,7 +277,7 @@ suggestd-fzf-pick() {
   local lbuf="$LBUFFER" rbuf="$RBUFFER"
   local out="" rc=1 mode="" cmd=""
 
-  out=$(command zsh-suggestd tui --cwd "$PWD" --initial "$lbuf" </dev/tty 2>/dev/null)
+  out=$(command zsh-suggestd tui --shell zsh --cwd "$PWD" --initial "$lbuf" </dev/tty 2>/dev/null)
   rc=$?
 
   if (( rc == 0 )) && [[ -n "$out" && "$out" == *$'\t'* ]]; then
@@ -266,7 +293,7 @@ suggestd-fzf-pick() {
       if [[ -n "${rbuf//[[:space:]]/}" ]]; then
         BUFFER="${cmd} ${rbuf}"
         CURSOR=$(( ${#cmd} + 1 ))
-        zle -M "zsh-suggestd: trailing prompt text kept for review — press Enter to run"
+        zle -M "zsh-suggestd: trailing prompt text kept for review; press Enter to run"
       else
         BUFFER="$cmd"
         CURSOR=${#cmd}
@@ -291,18 +318,32 @@ zle -N suggestd-cycle-prev
 zle -N suggestd-cycle-undo
 zle -N suggestd-fzf-pick
 
-for _suggestd_km in emacs viins; do
-  bindkey -M "$_suggestd_km" '^[[1;3B' suggestd-cycle-next 2>/dev/null || true
-  bindkey -M "$_suggestd_km" '^[^[[B'  suggestd-cycle-next 2>/dev/null || true
-  bindkey -M "$_suggestd_km" '^[[1;3A' suggestd-cycle-prev 2>/dev/null || true
-  bindkey -M "$_suggestd_km" '^[^[[A'  suggestd-cycle-prev 2>/dev/null || true
-  bindkey -M "$_suggestd_km" '^[j'     suggestd-cycle-next 2>/dev/null || true
-  bindkey -M "$_suggestd_km" '^[k'     suggestd-cycle-prev 2>/dev/null || true
-  bindkey -M "$_suggestd_km" '^[o'     suggestd-cycle-undo 2>/dev/null || true
-  bindkey -M "$_suggestd_km" '^@'      suggestd-fzf-pick   2>/dev/null || true
-done
-bindkey -M vicmd '^@' suggestd-fzf-pick 2>/dev/null || true
-unset _suggestd_km
+_suggestd_apply_keybinds() {
+  emulate -L zsh
+  [[ "${ZSH_SUGGESTD_DISABLE_KEYBINDS:-0}" == "1" ]] && return 0
+  local tui_key="${ZSH_SUGGESTD_TUI_KEY:-^@}"
+  local next_key="${ZSH_SUGGESTD_NEXT_KEY:-^[j}"
+  local prev_key="${ZSH_SUGGESTD_PREV_KEY:-^[k}"
+  local undo_key="${ZSH_SUGGESTD_UNDO_KEY:-^[o}"
+  local km=""
+  for km in emacs viins; do
+    bindkey -M "$km" '^[[1;3B' suggestd-cycle-next 2>/dev/null || true
+    bindkey -M "$km" '^[^[[B'  suggestd-cycle-next 2>/dev/null || true
+    bindkey -M "$km" '^[[1;3A' suggestd-cycle-prev 2>/dev/null || true
+    bindkey -M "$km" '^[^[[A'  suggestd-cycle-prev 2>/dev/null || true
+    bindkey -M "$km" "$next_key" suggestd-cycle-next 2>/dev/null || true
+    bindkey -M "$km" "$prev_key" suggestd-cycle-prev 2>/dev/null || true
+    bindkey -M "$km" "$undo_key" suggestd-cycle-undo 2>/dev/null || true
+    bindkey -M "$km" "$tui_key"  suggestd-fzf-pick   2>/dev/null || true
+  done
+  bindkey -M vicmd "$tui_key" suggestd-fzf-pick 2>/dev/null || true
+}
+
+_suggestd_apply_keybinds
+if [[ "${ZSH_SUGGESTD_DISABLE_KEYBINDS:-0}" != "1" ]]; then
+  typeset -ga zvm_after_init_commands
+  zvm_after_init_commands+=(_suggestd_apply_keybinds)
+fi
 
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _suggestd_reset_cycle

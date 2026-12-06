@@ -5,9 +5,9 @@
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20crates-brightgreen.svg)](#features)
 [![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-informational.svg)](#quick-start)
 
-Zero-dependency Rust **visual terminal Command Builder TUI** + **background preset-only autocomplete daemon** for Zsh—built so anyone can discover, understand, and assemble terminal commands visually without memorizing flags, polluting `~/.zsh_history`, or pulling external crates.
+Zero-dependency Rust **visual terminal Command Builder TUI** + **background preset-only autocomplete daemon** for **Zsh, Bash, and Fish**—built so anyone can discover, understand, and assemble terminal commands visually without memorizing flags, polluting shell history, or pulling external crates.
 
-Works across **Linux** (Debian/Ubuntu, Arch, Fedora, openSUSE, Alpine) and **macOS** (Apple Silicon & Intel).
+Works across **Linux** (Debian/Ubuntu, Arch, Fedora, openSUSE, Alpine, Void, Gentoo, NixOS, WSL2), **macOS** (Apple Silicon & Intel, Homebrew/MacPorts, LaunchAgent), and **BSD** (FreeBSD, OpenBSD, NetBSD).
 
 ---
 
@@ -17,8 +17,8 @@ Installing `zsh-suggestd` gives you **two tightly integrated terminal tools** in
 
 | Component | How You Use It | What It Does |
 |---|---|---|
-| **Visual Command Builder TUI** | Press **`Ctrl+Space`** in Zsh (or run `zsh-suggestd tui`) | Opens a full-screen interactive terminal UI (mouse + keyboard) with plain-English command descriptions, typo-tolerant **Guided Walkthroughs**, visual flag checkboxes, pipe/chain builders, yellow `⚠` safety cautions, and optional **Ask AI** (`Ctrl+A`). |
-| **Background Preset Daemon** | Auto-started on Zsh startup (`zsh-suggestd daemon` / `systemd --user`) | Indexes installed binaries, Zsh/Fish/Bash completions, bounded `--help`, `man` pages, SSH hosts, systemd units, and `Makefile`/`package.json` scripts—serving sub-millisecond ghost-text autofill (`zsh-autosuggestions`) and inline flag cycling (`Alt+J` / `Alt+K`) with zero per-keystroke forks. |
+| **Visual Command Builder TUI** | Press **`Ctrl+Space`** in Zsh/Bash/Fish (or run `zsh-suggestd tui`) | Opens a full-screen interactive terminal UI (mouse + keyboard, light/dark theme safe, `NO_COLOR`, `--ascii`, narrow panes) with plain-English command descriptions, typo-tolerant **Guided Walkthroughs**, visual flag checkboxes, pipe/chain builders, yellow `⚠` safety cautions, and optional **Ask AI** (`Ctrl+A`). |
+| **Background Preset Daemon** | Auto-started on shell startup (`zsh-suggestd daemon` / `systemd` / `launchd`) | Indexes installed binaries, Zsh/Fish/Bash completions, bounded `--help`, `man` pages, SSH `config`/`Include`/`known_hosts`, systemd/OpenRC/launchd units, Git refs/remotes, Compose services, kubeconfig, and `Makefile`/`justfile`/`Taskfile`/`Cargo.toml`/`package.json`/`deno.json`/`pyproject.toml` targets. |
 
 > You never have to leave your terminal, `~/.zsh_history` is never modified or queried for suggestions, and everything except optional `Ask AI` runs **100% offline**.
 
@@ -32,29 +32,46 @@ Requirements: `zsh` and Rust (`cargo`) (`curl` only needed if you use HTTPS AI A
 
 ```sh
 cargo install zsh-suggestd
+
+# Zsh (~/.zshrc):
 echo 'eval "$(zsh-suggestd init zsh)"' >> "${ZDOTDIR:-$HOME}/.zshrc"
+
+# Bash (~/.bashrc):
+echo 'eval "$(zsh-suggestd init bash)"' >> ~/.bashrc
+
+# Fish (~/.config/fish/config.fish):
+echo 'zsh-suggestd init fish | source' >> "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
 ```
 
-Open a new Zsh session and press **`Ctrl+Space`**. On macOS and non-systemd Linux, `eval "$(zsh-suggestd init zsh)"` automatically manages the background daemon for you on interactive shell startup.
+Open a new shell and press **`Ctrl+Space`**. On macOS and non-systemd systems, `init` automatically manages the background daemon on interactive shell startup.
+
+Zsh plugin managers (Oh My Zsh, Zinit, Zim, Antigen, Sheldon) can also load `Andrew-Smith-93/zsh-suggestd` directly via `zsh-suggestd.plugin.zsh` (and `zsh-vi-mode` keybinds are preserved automatically via `zvm_after_init_commands`).
 
 <details>
-<summary>Optional on Linux: enable systemd user service (Cargo installs)</summary>
+<summary>Optional: enable systemd (Linux) or launchd (macOS) background service</summary>
 
 ```sh
+# Linux (systemd --user)
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 zsh-suggestd init systemd > "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/zsh-suggestd.service"
 systemctl --user daemon-reload
 systemctl --user enable --now zsh-suggestd.service
+
+# macOS (LaunchAgent)
+mkdir -p ~/Library/LaunchAgents
+zsh-suggestd init launchd > ~/Library/LaunchAgents/com.zsh-suggestd.daemon.plist
+launchctl load ~/Library/LaunchAgents/com.zsh-suggestd.daemon.plist
 ```
 
 </details>
 
-### Option 2 — Build & Install from Source
+### Option 2 — Build & Install from Source (POSIX `./install.sh`)
 
 ```sh
 git clone https://github.com/Andrew-Smith-93/zsh-suggestd.git
 cd zsh-suggestd
-./install.sh
+./install.sh                  # auto-detects Zsh, Bash, or Fish
+# Or pick shell explicitly: ./install.sh --shell bash   (or --shell fish)
 ```
 
 Then open a new terminal (or run `source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/zsh-suggestd.zsh"`) and press **`Ctrl+Space`**.
@@ -143,9 +160,10 @@ Even without opening the TUI, the background `zsh-suggestd` daemon powers fast, 
 ## Features Summary
 
 - **Zero external crate dependencies:** Compiles offline cleanly using Rust `std`.
-- **Single-binary Cargo distribution:** Includes `zsh-suggestd init zsh` and `zsh-suggestd init systemd` so `cargo install zsh-suggestd` works out of the box with no extra repo checkout required.
-- **Cross-OS & distro adaptive:** Supports Linux glibc/musl and macOS (`termios` / `TIOCGWINSZ` / Homebrew paths / BSD `apropos` / `launchctl` & `log` fallbacks).
-- **Sub-millisecond Zsh IPC:** Uses Zsh's built-in `zsh/net/socket` (`zsocket`) over Unix sockets (`$XDG_RUNTIME_DIR/zsh-suggestd.sock` when verified `0700` user-owned, else `/tmp/zsh-suggestd-$UID/daemon.sock`) with zero per-keystroke process forks.
+- **Single-binary multi-shell distribution:** Includes `zsh-suggestd init <zsh|bash|fish|systemd|launchd>` so `cargo install`, Homebrew, AUR, and Nix flake installs work out of the box with no extra checkout required.
+- **Cross-OS, distro & terminal adaptive:** Supports Linux (glibc/musl, WSL2), macOS, and BSD (`termios`/`TIOCGWINSZ`, `SIGWINCH` live resize, Homebrew/MacPorts/Nix/Snap/Flatpak/Termux paths, light & dark terminal themes, `NO_COLOR`, `--ascii`, CJK/emoji display width, narrow panes down to `24x10`, Kitty `CSI u`, `modifyOtherKeys`, SGR & X10 mouse).
+- **Rich offline completion & project providers:** Parses Zsh (`_arguments` + nested subcommand chains + inline `_describe`), Fish, and Bash completions, `--help` (including Python `argparse` & nested subcommands), and `man` pages—plus offline readers for SSH `config`/`Include`/`known_hosts`, systemd/OpenRC/launchd units, Git branches/tags/remotes, `compose.yml`, `kubeconfig`, `Makefile`/`GNUmakefile`, `justfile`, `Taskfile.yml`, `Cargo.toml`, `package.json`, `deno.json`, and `pyproject.toml`.
+- **Sub-millisecond Zsh IPC & customization:** Uses `zsh/net/socket` (`zsocket`) with async `SYNC_ENV` for interactive `PATH`/`fpath`, preserves existing `ZSH_AUTOSUGGEST_STRATEGY` entries (override with `ZSH_SUGGESTD_OVERRIDE_STRATEGY=1`), supports `zsh-vi-mode`, optional CLI fallback (`ZSH_SUGGESTD_CLI_FALLBACK=1`), `ZSH_SUGGESTD_DISABLE_KEYBINDS=1`, and configurable key variables (`ZSH_SUGGESTD_TUI_KEY`, `ZSH_SUGGESTD_NEXT_KEY`, `ZSH_SUGGESTD_PREV_KEY`).
 
 ---
 
@@ -155,20 +173,21 @@ Even without opening the TUI, the background `zsh-suggestd` daemon powers fast, 
 
 | Backend | How to Enable | Default Model |
 |---|---|---|
-| **Ollama (local, free)** | Have `ollama serve` running with any pulled model (`ollama pull qwen3:8b`, `llama3.2`, etc.) | Auto-selects best installed model |
+| **Ollama (local or HTTPS)** | `ollama serve` on `127.0.0.1:11434`, or `OLLAMA_HOST=https://...` | Auto-selects best installed model |
+| **LM Studio / llama.cpp / vLLM** | Auto-detects LM Studio on `127.0.0.1:1234`, or `AI_PROVIDER=lmstudio|llamacpp|vllm` | `local-model` / `default` |
 | **Google Gemini** | `export GEMINI_API_KEY=...` (or `GOOGLE_API_KEY`) | `gemini-2.5-flash` |
-| **OpenAI** | `export OPENAI_API_KEY=...` | `gpt-4o-mini` |
+| **OpenAI** | `export OPENAI_API_KEY=...` (supports `OPENAI_BASE_URL` & `o1`/`o3`/`o4`/`gpt-5`) | `gpt-4o-mini` |
 | **Anthropic Claude** | `export ANTHROPIC_API_KEY=...` | `claude-haiku-4-5` |
-| **Groq** | `export GROQ_API_KEY=...` | `llama-3.3-70b-versatile` |
-| **OpenRouter** | `export OPENROUTER_API_KEY=...` | `openai/gpt-4o-mini` |
-| **LM Studio / Custom** | `export ZSH_SUGGESTD_AI_URL=http://127.0.0.1:1234/v1/chat/completions` (HTTPS required for remote URLs) | `default` (or override) |
+| **Groq / OpenRouter** | `export GROQ_API_KEY=...` / `export OPENROUTER_API_KEY=...` | `llama-3.3-70b-versatile` / `openai/gpt-4o-mini` |
+| **DeepSeek / Mistral / xAI / Together / GitHub Models** | `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `TOGETHER_API_KEY`, `GITHUB_MODELS_TOKEN` | Provider default |
+| **Custom URL** | `export ZSH_SUGGESTD_AI_URL=...` (HTTPS required for remote URLs) | `default` (or override) |
 
-Override defaults anytime via environment variables or `~/.config/zsh-suggestd/config` (`KEY=VALUE`):
-- `ZSH_SUGGESTD_AI_PROVIDER` / `AI_PROVIDER` (`ollama`, `gemini`, `openai`, `anthropic`, `groq`, `openrouter`, `custom`)
-- `ZSH_SUGGESTD_AI_MODEL` / `AI_MODEL` (e.g. `llama3.2`, `gpt-4o`, `gemini-2.5-pro`)
-- `ZSH_SUGGESTD_AI_URL` / `AI_URL` (must be `https://` for remote endpoints; `http://` is restricted to loopback)
+Override defaults anytime via environment variables or `${XDG_CONFIG_HOME:-$HOME/.config}/zsh-suggestd/config` (or `ai.conf`, `KEY=VALUE`):
+- `ZSH_SUGGESTD_AI_PROVIDER` / `AI_PROVIDER` (`ollama`, `lmstudio`, `llamacpp`, `vllm`, `gemini`, `openai`, `anthropic`, `groq`, `openrouter`, `deepseek`, `mistral`, `xai`, `together`, `github`, `custom`)
+- `ZSH_SUGGESTD_AI_MODEL` / `AI_MODEL` (e.g. `llama3.2`, `gpt-4o`, `o3-mini`, `gemini-2.5-pro`)
+- `ZSH_SUGGESTD_AI_URL` / `AI_URL` / `OPENAI_BASE_URL` (must be `https://` for remote endpoints; `http://` is restricted to loopback)
 - `ZSH_SUGGESTD_AI_KEY` / `AI_API_KEY` (optional Bearer key for custom OpenAI-compatible endpoints)
-- `OLLAMA_HOST` (e.g. `127.0.0.1:11434`)
+- `OLLAMA_HOST` (e.g. `127.0.0.1:11434` or `https://ollama.example.com`)
 
 If you store API keys in `~/.config/zsh-suggestd/config`, lock file permissions so other local users cannot read them:
 
@@ -204,8 +223,8 @@ touch ~/.config/zsh-suggestd/config && chmod 600 ~/.config/zsh-suggestd/config
 
 ## CLI Subcommands
 
-- `zsh-suggestd init <zsh|systemd>` — print the Zsh plugin (`eval "$(zsh-suggestd init zsh)"`) or systemd user unit
-- `zsh-suggestd tui [--cwd <dir>] [--initial <buf>]` — launch the interactive visual Command Builder TUI
+- `zsh-suggestd init <zsh|bash|fish|systemd|launchd>` — print shell plugin integration, systemd user unit, or macOS LaunchAgent plist
+- `zsh-suggestd tui [--shell <zsh|bash|fish>] [--ascii] [--no-color] [--cwd <dir>] [--initial <buf>]` — launch the interactive visual Command Builder TUI
 - `zsh-suggestd daemon` — run the Unix-socket suggestion & lookup daemon
 - `zsh-suggestd status` — print daemon stats (`commands`, `specs_cached`, `uptime_s`, `socket`)
 - `zsh-suggestd reload` — rebuild command & `apropos` index and clear spec caches

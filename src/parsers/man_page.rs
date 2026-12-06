@@ -1,6 +1,6 @@
 use std::collections::HashSet;
-use std::path::Path;
 
+use crate::index::find_system_bin;
 use crate::model::{sanitize_field, FlagSpec};
 use crate::parsers::help_text::{parse_help_output, run_cmd_bounded};
 
@@ -54,12 +54,21 @@ pub fn probe_man_page(
     if !man_pages.contains(&target) {
         return Vec::new();
     }
-    let man_bin = Path::new("/usr/bin/man");
-    if !man_bin.exists() {
+    let Some(man_bin) = find_system_bin(
+        "man",
+        &[
+            "/usr/bin/man",
+            "/usr/local/bin/man",
+            "/opt/homebrew/bin/man",
+            "/home/linuxbrew/.linuxbrew/bin/man",
+            "/opt/local/bin/man",
+            "/run/current-system/sw/bin/man",
+        ],
+    ) else {
         return Vec::new();
-    }
+    };
     let Some(txt) = run_cmd_bounded(
-        man_bin,
+        &man_bin,
         &[&target],
         &[("MANWIDTH", "100")],
         1500,

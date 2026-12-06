@@ -500,11 +500,47 @@ fn has_brew_bin() -> bool {
         || std::path::Path::new("/usr/local/bin/brew").is_file()
 }
 
+pub fn detect_priv_prefix() -> &'static str {
+    if has_bin("sudo") {
+        "sudo "
+    } else if has_bin("doas") {
+        "doas "
+    } else {
+        ""
+    }
+}
+
+fn apply_priv_prefix(cmd: String, priv_prefix: &str) -> String {
+    if priv_prefix == "sudo " {
+        cmd
+    } else {
+        cmd.replace("sudo ", priv_prefix)
+    }
+}
+
+#[allow(dead_code)]
 pub fn build_port_tool_for(has_lsof: bool, has_ss: bool, has_fuser: bool, ans: &[String]) -> String {
+    build_port_tool_ext(has_lsof, has_ss, has_fuser, false, false, ans)
+}
+
+pub fn build_port_tool_ext(
+    has_lsof: bool,
+    has_ss: bool,
+    has_fuser: bool,
+    has_sockstat: bool,
+    has_netstat: bool,
+    ans: &[String],
+) -> String {
     let raw_port = ans.first().map(|s| clean_answer(s)).unwrap_or_default();
     let all_ports_cmd = || {
         if has_ss {
             "ss -tulpn".to_string()
+        } else if has_lsof {
+            "lsof -iTCP -sTCP:LISTEN -P -n".to_string()
+        } else if has_sockstat {
+            "sockstat -l46".to_string()
+        } else if has_netstat {
+            "netstat -an".to_string()
         } else {
             "lsof -iTCP -sTCP:LISTEN -P -n".to_string()
         }
@@ -528,13 +564,24 @@ pub fn build_port_tool_for(has_lsof: bool, has_ss: bool, has_fuser: bool, ans: &
         format!("lsof -i :{port_num} -P -n")
     } else if has_ss {
         format!("ss -tulpn 'sport = :{port_num}'")
+    } else if has_sockstat {
+        format!("sockstat -l46 -P tcp -p {port_num}")
+    } else if has_netstat {
+        format!("netstat -an | grep -w {port_num}")
     } else {
         format!("lsof -i :{port_num} -P -n")
     }
 }
 
 fn build_port_tool(ans: &[String]) -> String {
-    build_port_tool_for(has_bin("lsof"), has_bin("ss"), has_bin("fuser"), ans)
+    build_port_tool_ext(
+        has_bin("lsof"),
+        has_bin("ss"),
+        has_bin("fuser"),
+        has_bin("sockstat"),
+        has_bin("netstat"),
+        ans,
+    )
 }
 
 fn build_kill_app(ans: &[String]) -> String {
@@ -550,10 +597,23 @@ fn build_kill_app(ans: &[String]) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub fn build_service_for(
     has_systemctl: bool,
     has_brew: bool,
     has_rc_service: bool,
+    is_macos: bool,
+    ans: &[String],
+) -> String {
+    build_service_ext(has_systemctl, has_brew, has_rc_service, false, false, is_macos, ans)
+}
+
+pub fn build_service_ext(
+    has_systemctl: bool,
+    has_brew: bool,
+    has_rc_service: bool,
+    has_service: bool,
+    has_sv: bool,
     is_macos: bool,
     ans: &[String],
 ) -> String {
@@ -586,6 +646,18 @@ pub fn build_service_for(
             _ => format!("sudo rc-service {q} {act}"),
         };
     }
+    if has_sv {
+        return match act {
+            "logs" => "tail -n 50 /var/log/messages".to_string(),
+            _ => format!("sudo sv {act} {q}"),
+        };
+    }
+    if has_service {
+        return match act {
+            "logs" => "tail -n 50 /var/log/messages".to_string(),
+            _ => format!("sudo service {q} {act}"),
+        };
+    }
     if is_macos {
         return match act {
             "logs" => format!("log show --last 30m --process {q} --style compact"),
@@ -600,13 +672,16 @@ pub fn build_service_for(
 }
 
 fn build_service(ans: &[String]) -> String {
-    build_service_for(
+    let cmd = build_service_ext(
         has_bin("systemctl"),
         has_brew_bin(),
         has_bin("rc-service"),
+        has_bin("service"),
+        has_bin("sv"),
         cfg!(target_os = "macos"),
         ans,
-    )
+    );
+    apply_priv_prefix(cmd, detect_priv_prefix())
 }
 
 pub fn build_logs_for(has_journalctl: bool, is_macos: bool, ans: &[String]) -> String {
@@ -700,6 +775,11 @@ pub enum PkgMgr {
     Brew,
     Zypper,
     Apk,
+    FreeBsdPkg,
+    Xbps,
+    Emerge,
+    Nix,
+    Port,
 }
 
 pub fn detect_pkg_mgr() -> PkgMgr {
@@ -715,6 +795,16 @@ pub fn detect_pkg_mgr() -> PkgMgr {
         PkgMgr::Zypper
     } else if has_bin("apk") {
         PkgMgr::Apk
+    } else if has_bin("xbps-install") {
+        PkgMgr::Xbps
+    } else if has_bin("emerge") {
+        PkgMgr::Emerge
+    } else if cfg!(target_os = "freebsd") || has_bin("pkg") {
+        PkgMgr::FreeBsdPkg
+    } else if has_bin("nix") {
+        PkgMgr::Nix
+    } else if has_bin("port") {
+        PkgMgr::Port
     } else {
         PkgMgr::Apt
     }
@@ -730,6 +820,11 @@ pub fn build_pkg_for(mgr: PkgMgr, ans: &[String]) -> String {
             PkgMgr::Brew => "brew update && brew upgrade".to_string(),
             PkgMgr::Zypper => "sudo zypper update".to_string(),
             PkgMgr::Apk => "sudo apk update && sudo apk upgrade".to_string(),
+            PkgMgr::FreeBsdPkg => "sudo pkg upgrade".to_string(),
+            PkgMgr::Xbps => "sudo xbps-install -Su".to_string(),
+            PkgMgr::Emerge => "sudo emerge -uDN @world".to_string(),
+            PkgMgr::Nix => "nix profile upgrade --all".to_string(),
+            PkgMgr::Port => "sudo port selfupdate && sudo port upgrade outdated".to_string(),
         };
     }
     let pkg = ans
@@ -756,18 +851,33 @@ pub fn build_pkg_for(mgr: PkgMgr, ans: &[String]) -> String {
         (PkgMgr::Apk, "search") => format!("apk search {qp}"),
         (PkgMgr::Apk, "remove") => format!("sudo apk del {qp}"),
         (PkgMgr::Apk, _) => format!("sudo apk add {qp}"),
+        (PkgMgr::FreeBsdPkg, "search") => format!("pkg search {qp}"),
+        (PkgMgr::FreeBsdPkg, "remove") => format!("sudo pkg delete {qp}"),
+        (PkgMgr::FreeBsdPkg, _) => format!("sudo pkg install {qp}"),
+        (PkgMgr::Xbps, "search") => format!("xbps-query -Rs {qp}"),
+        (PkgMgr::Xbps, "remove") => format!("sudo xbps-remove -R {qp}"),
+        (PkgMgr::Xbps, _) => format!("sudo xbps-install {qp}"),
+        (PkgMgr::Emerge, "search") => format!("emerge --search {qp}"),
+        (PkgMgr::Emerge, "remove") => format!("sudo emerge --unmerge {qp}"),
+        (PkgMgr::Emerge, _) => format!("sudo emerge {qp}"),
+        (PkgMgr::Nix, "search") => format!("nix search nixpkgs {qp}"),
+        (PkgMgr::Nix, "remove") => format!("nix profile remove {qp}"),
+        (PkgMgr::Nix, _) => format!("nix profile install nixpkgs#{qp}"),
+        (PkgMgr::Port, "search") => format!("port search {qp}"),
+        (PkgMgr::Port, "remove") => format!("sudo port uninstall {qp}"),
+        (PkgMgr::Port, _) => format!("sudo port install {qp}"),
     }
 }
 
 fn build_pkg(ans: &[String]) -> String {
-    build_pkg_for(detect_pkg_mgr(), ans)
+    apply_priv_prefix(build_pkg_for(detect_pkg_mgr(), ans), detect_priv_prefix())
 }
 
 fn build_disk(ans: &[String]) -> String {
     match ans.first().map(|s| clean_answer(s)).as_deref().unwrap_or("folders") {
         "drives" => "df -h".to_string(),
-        "top" => "du -sh ./* | sort -hr | head -n 15".to_string(),
-        _ => "du -sh ./*".to_string(),
+        "top" => "du -sk -- ./* 2>/dev/null | sort -nr | head -n 15".to_string(),
+        _ => "du -sh -- ./* 2>/dev/null || du -sh .".to_string(),
     }
 }
 
@@ -1013,10 +1123,10 @@ pub static WALKTHROUGHS: &[Walkthrough] = &[
             WalkthroughStep {
                 question: "Which HTTP method?",
                 kind: StepKind::Choices(&[
-                    ("GET", "GET — fetch data"),
-                    ("POST", "POST — send data"),
-                    ("PUT", "PUT — update data"),
-                    ("DELETE", "DELETE — remove data"),
+                    ("GET", "GET (fetch data)"),
+                    ("POST", "POST (send data)"),
+                    ("PUT", "PUT (update data)"),
+                    ("DELETE", "DELETE (remove data)"),
                 ]),
                 skip_if: None,
             },
@@ -1111,8 +1221,8 @@ pub static WALKTHROUGHS: &[Walkthrough] = &[
             WalkthroughStep {
                 question: "Pick or type the service name:",
                 kind: StepKind::DaemonTargets {
-                    cmd: "systemctl",
-                    subcmd: "status",
+                    cmd: "__service_auto__",
+                    subcmd: "",
                 },
                 skip_if: None,
             },
@@ -1128,8 +1238,8 @@ pub static WALKTHROUGHS: &[Walkthrough] = &[
             WalkthroughStep {
                 question: "Pick a service to inspect:",
                 kind: StepKind::DaemonTargets {
-                    cmd: "systemctl",
-                    subcmd: "status",
+                    cmd: "__service_auto__",
+                    subcmd: "",
                 },
                 skip_if: None,
             },
@@ -1358,7 +1468,6 @@ mod tests {
 
     #[test]
     fn test_walkthrough_shell_safety_and_portability() {
-        // Port validation rejects injection and non-numeric values
         assert_eq!(
             build_port_tool_for(true, true, false, &["3000); id #".into(), "kill".into()]),
             "ss -tulpn"
@@ -1380,7 +1489,6 @@ mod tests {
             "ss -tulpn 'sport = :8080'"
         );
 
-        // SCP destination quoting & local colon/dash protection
         assert_eq!(
             build_scp(&["a:b.txt".into(), "myhost".into(), "~/my dir; id".into()]),
             "scp -- ./a:b.txt 'myhost:~/my dir; id'"
@@ -1390,7 +1498,6 @@ mod tests {
             "scp -- ./-flag.txt server:~/"
         );
 
-        // Allowlisting choice fields prevents injection via free-typed Choices
         assert_eq!(
             build_search_text_for(true, &["--pre=evil".into(), ".".into(), "-i; id".into()]),
             "rg -i -- --pre=evil ."
@@ -1447,5 +1554,15 @@ mod tests {
             build_pkg_for(PkgMgr::Apt, &["install".into(), "-oAPT::evil".into()]),
             "sudo apt install oAPT::evil"
         );
+        assert_eq!(build_pkg_for(PkgMgr::FreeBsdPkg, &["upgrade".into()]), "sudo pkg upgrade");
+        assert_eq!(build_pkg_for(PkgMgr::Xbps, &["install".into(), "neovim".into()]), "sudo xbps-install neovim");
+        assert_eq!(build_pkg_for(PkgMgr::Emerge, &["search".into(), "ripgrep".into()]), "emerge --search ripgrep");
+        assert_eq!(build_pkg_for(PkgMgr::Nix, &["install".into(), "fd".into()]), "nix profile install nixpkgs#fd");
+        assert_eq!(build_pkg_for(PkgMgr::Port, &["install".into(), "jq".into()]), "sudo port install jq");
+        assert_eq!(build_port_tool_ext(false, false, false, true, false, &["8080".into()]), "sockstat -l46 -P tcp -p 8080");
+        assert_eq!(build_port_tool_ext(false, false, false, false, true, &["all".into()]), "netstat -an");
+        assert_eq!(build_service_ext(false, false, false, true, false, false, &["restart".into(), "nginx".into()]), "sudo service nginx restart");
+        assert_eq!(build_service_ext(false, false, false, false, true, false, &["status".into(), "sshd".into()]), "sudo sv status sshd");
+        assert!(build_disk(&[]).contains("|| du -sh ."));
     }
 }

@@ -2,14 +2,14 @@
 name = "zsh-suggestd"
 version = "0.1.0"
 edition = "2021"
-description = "Zero-dependency offline visual Command Builder TUI, daemon, and preset-only Zsh autocomplete"
+description = "Interactive terminal command builder TUI, daemon, and preset-only Zsh autocomplete"
 license = "MIT"
 repository = "https://github.com/Andrew-Smith-93/zsh-suggestd"
 homepage = "https://github.com/Andrew-Smith-93/zsh-suggestd"
 readme = "README.md"
 keywords = ["zsh", "autocomplete", "cli", "tui", "shell"]
 categories = ["command-line-utilities"]
-exclude = ["docs/"]
+exclude = ["docs/", "packaging/", ".github/", "flake.nix"]
 
 [dependencies]
 

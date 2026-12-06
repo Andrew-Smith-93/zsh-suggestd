@@ -53,15 +53,52 @@ pub fn file_mtime_secs(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn collect_exec_dirs(home: &str) -> Vec<PathBuf> {
+fn is_wsl_env() -> bool {
+    std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
+}
+
+pub fn is_wsl_windows_mount(path: &Path) -> bool {
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    let rest = match s.strip_prefix("/mnt/") {
+        Some(r) => r,
+        None => return false,
+    };
+    let mut bytes = rest.bytes();
+    let Some(drive) = bytes.next() else {
+        return false;
+    };
+    if !drive.is_ascii_alphabetic() {
+        return false;
+    }
+    matches!(bytes.next(), None | Some(b'/'))
+}
+
+fn collect_exec_dirs(home: &str, extra_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
+    let skip_wsl_mnt = is_wsl_env()
+        && std::env::var("ZSH_SUGGESTD_INDEX_WSL_WINDOWS")
+            .ok()
+            .as_deref()
+            != Some("1");
 
     let mut add = |p: PathBuf| {
+        if skip_wsl_mnt && is_wsl_windows_mount(&p) {
+            return;
+        }
         if seen.insert(p.clone()) {
             dirs.push(p);
         }
     };
+
+    for p in extra_dirs {
+        if !p.as_os_str().is_empty() {
+            add(p.clone());
+        }
+    }
 
     if let Ok(path_var) = std::env::var("PATH") {
         for part in std::env::split_paths(&path_var) {
@@ -74,6 +111,8 @@ fn collect_exec_dirs(home: &str) -> Vec<PathBuf> {
     let mut extras = vec![
         format!("{home}/.local/bin"),
         format!("{home}/.cargo/bin"),
+        format!("{home}/.nix-profile/bin"),
+        format!("{home}/.local/share/flatpak/exports/bin"),
     ];
     if let Ok(hb) = std::env::var("HOMEBREW_PREFIX") {
         let hb = hb.trim_end_matches('/');
@@ -82,9 +121,23 @@ fn collect_exec_dirs(home: &str) -> Vec<PathBuf> {
             extras.push(format!("{hb}/sbin"));
         }
     }
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        let p = prefix.trim_end_matches('/');
+        if !p.is_empty() {
+            extras.push(format!("{p}/bin"));
+        }
+    }
     extras.extend([
         "/opt/homebrew/bin".to_string(),
         "/opt/homebrew/sbin".to_string(),
+        "/home/linuxbrew/.linuxbrew/bin".to_string(),
+        "/home/linuxbrew/.linuxbrew/sbin".to_string(),
+        "/opt/local/bin".to_string(),
+        "/opt/local/sbin".to_string(),
+        "/run/current-system/sw/bin".to_string(),
+        "/nix/var/nix/profiles/default/bin".to_string(),
+        "/snap/bin".to_string(),
+        "/var/lib/flatpak/exports/bin".to_string(),
         "/usr/local/sbin".to_string(),
         "/usr/local/bin".to_string(),
         "/usr/sbin".to_string(),
@@ -137,9 +190,27 @@ fn collect_zsh_specs_in_dir(
         if let Ok(content) = fs::read_to_string(&path) {
             if let Some(first_line) = content.lines().next() {
                 if let Some(rest) = first_line.strip_prefix("#compdef ") {
+                    let mut skip_next = false;
+                    let mut widget_mode = false;
                     for tok in rest.split_whitespace() {
-                        if tok.starts_with('-') {
+                        if widget_mode {
+                            break;
+                        }
+                        if skip_next {
+                            skip_next = false;
                             continue;
+                        }
+                        match tok {
+                            "-k" | "-K" => {
+                                widget_mode = true;
+                                continue;
+                            }
+                            "-p" | "-P" | "-T" => {
+                                skip_next = true;
+                                continue;
+                            }
+                            _ if tok.starts_with('-') => continue,
+                            _ => {}
                         }
                         let cmd_name = tok.split('=').next().unwrap_or(tok);
                         if !cmd_name.is_empty()
@@ -289,7 +360,7 @@ pub fn parse_apropos_output(txt: &str) -> HashMap<String, String> {
     map
 }
 
-fn find_system_bin(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_system_bin(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
     for fb in fallbacks {
         let p = Path::new(fb);
         if p.is_file() {
@@ -342,7 +413,20 @@ fn load_apropos_summaries() -> HashMap<String, String> {
     HashMap::new()
 }
 
-fn collect_zsh_comp_dirs(home: &str) -> Vec<(PathBuf, bool)> {
+fn collect_xdg_data_dirs() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(raw) = std::env::var("XDG_DATA_DIRS") {
+        for part in raw.split(':') {
+            let trimmed = part.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn collect_zsh_comp_dirs(home: &str, extra_fpath: &[PathBuf]) -> Vec<(PathBuf, bool)> {
     let mut dirs: Vec<(PathBuf, bool)> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut push = |p: PathBuf, rec: bool| {
@@ -351,12 +435,34 @@ fn collect_zsh_comp_dirs(home: &str) -> Vec<(PathBuf, bool)> {
         }
     };
 
+    for p in extra_fpath {
+        if !p.as_os_str().is_empty() {
+            push(p.clone(), false);
+        }
+    }
+    if let Ok(raw_fp) = std::env::var("ZSH_SUGGESTD_FPATH") {
+        for part in raw_fp.split(':') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                push(PathBuf::from(trimmed), false);
+            }
+        }
+    }
+
     push(PathBuf::from("/usr/share/zsh/vendor-completions"), false);
     push(PathBuf::from("/usr/share/zsh/site-functions"), false);
     push(PathBuf::from("/usr/local/share/zsh/site-functions"), false);
     push(PathBuf::from("/usr/local/share/zsh-completions"), false);
     push(PathBuf::from("/opt/homebrew/share/zsh/site-functions"), false);
     push(PathBuf::from("/opt/homebrew/share/zsh-completions"), false);
+    push(PathBuf::from("/home/linuxbrew/.linuxbrew/share/zsh/site-functions"), false);
+    push(PathBuf::from("/home/linuxbrew/.linuxbrew/share/zsh-completions"), false);
+    push(PathBuf::from("/opt/local/share/zsh/site-functions"), false);
+    push(PathBuf::from("/opt/local/share/zsh-completions"), false);
+    push(PathBuf::from("/run/current-system/sw/share/zsh/site-functions"), false);
+    push(PathBuf::from("/run/current-system/sw/share/zsh/vendor-completions"), false);
+    push(PathBuf::from(format!("{home}/.nix-profile/share/zsh/site-functions")), false);
+    push(PathBuf::from(format!("{home}/.nix-profile/share/zsh/vendor-completions")), false);
 
     if let Ok(hb) = std::env::var("HOMEBREW_PREFIX") {
         let hb = hb.trim_end_matches('/');
@@ -365,6 +471,18 @@ fn collect_zsh_comp_dirs(home: &str) -> Vec<(PathBuf, bool)> {
             push(PathBuf::from(format!("{hb}/share/zsh-completions")), false);
             push(PathBuf::from(format!("{hb}/share/zsh/functions")), true);
         }
+    }
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        let p = prefix.trim_end_matches('/');
+        if !p.is_empty() {
+            push(PathBuf::from(format!("{p}/share/zsh/site-functions")), false);
+            push(PathBuf::from(format!("{p}/share/zsh/functions")), true);
+        }
+    }
+    for base in collect_xdg_data_dirs() {
+        push(PathBuf::from(format!("{base}/zsh/site-functions")), false);
+        push(PathBuf::from(format!("{base}/zsh/vendor-completions")), false);
+        push(PathBuf::from(format!("{base}/zsh-completions")), false);
     }
 
     let zsh_root = std::env::var("ZSH")
@@ -387,6 +505,13 @@ fn collect_zsh_comp_dirs(home: &str) -> Vec<(PathBuf, bool)> {
     push(PathBuf::from(format!("{zsh_custom}/completions")), true);
     push(PathBuf::from(format!("{zsh_root}/completions")), true);
     push(PathBuf::from(format!("{xdg_data}/zsh/site-functions")), false);
+    push(PathBuf::from(format!("{xdg_data}/zsh/completions")), true);
+    push(PathBuf::from(format!("{xdg_data}/zinit/completions")), true);
+    push(PathBuf::from(format!("{home}/.zinit/completions")), true);
+    push(PathBuf::from(format!("{zdotdir}/.zprezto/modules/completion/external/src")), true);
+    push(PathBuf::from(format!("{home}/.zprezto/modules/completion/external/src")), true);
+    push(PathBuf::from(format!("{zdotdir}/.zim/modules/completion/src")), true);
+    push(PathBuf::from(format!("{home}/.zim/modules/completion/src")), true);
     push(PathBuf::from(format!("{zdotdir}/.zfunc")), true);
     push(PathBuf::from(format!("{home}/.zfunc")), true);
     push(PathBuf::from(format!("{home}/.zsh/completions")), true);
@@ -424,13 +549,32 @@ fn collect_fish_comp_dirs(home: &str) -> Vec<PathBuf> {
         PathBuf::from("/usr/local/share/fish/completions"),
         PathBuf::from("/opt/homebrew/share/fish/vendor_completions.d"),
         PathBuf::from("/opt/homebrew/share/fish/completions"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/share/fish/vendor_completions.d"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/share/fish/completions"),
+        PathBuf::from("/opt/local/share/fish/vendor_completions.d"),
+        PathBuf::from("/opt/local/share/fish/completions"),
+        PathBuf::from("/run/current-system/sw/share/fish/vendor_completions.d"),
+        PathBuf::from("/run/current-system/sw/share/fish/completions"),
+        PathBuf::from(format!("{home}/.nix-profile/share/fish/vendor_completions.d")),
+        PathBuf::from(format!("{home}/.nix-profile/share/fish/completions")),
         PathBuf::from(format!("{xdg_cfg}/fish/completions")),
     ];
+    for base in collect_xdg_data_dirs() {
+        dirs.push(PathBuf::from(format!("{base}/fish/vendor_completions.d")));
+        dirs.push(PathBuf::from(format!("{base}/fish/completions")));
+    }
     if let Ok(hb) = std::env::var("HOMEBREW_PREFIX") {
         let hb = hb.trim_end_matches('/');
         if !hb.is_empty() {
             dirs.push(PathBuf::from(format!("{hb}/share/fish/vendor_completions.d")));
             dirs.push(PathBuf::from(format!("{hb}/share/fish/completions")));
+        }
+    }
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        let p = prefix.trim_end_matches('/');
+        if !p.is_empty() {
+            dirs.push(PathBuf::from(format!("{p}/share/fish/vendor_completions.d")));
+            dirs.push(PathBuf::from(format!("{p}/share/fish/completions")));
         }
     }
     dirs
@@ -445,11 +589,18 @@ fn collect_bash_comp_dirs(home: &str) -> Vec<PathBuf> {
         PathBuf::from("/usr/share/bash-completion/completions"),
         PathBuf::from("/usr/local/share/bash-completion/completions"),
         PathBuf::from("/opt/homebrew/share/bash-completion/completions"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/share/bash-completion/completions"),
+        PathBuf::from("/opt/local/share/bash-completion/completions"),
+        PathBuf::from("/run/current-system/sw/share/bash-completion/completions"),
+        PathBuf::from(format!("{home}/.nix-profile/share/bash-completion/completions")),
         PathBuf::from("/etc/bash_completion.d"),
         PathBuf::from("/usr/local/etc/bash_completion.d"),
         PathBuf::from("/opt/homebrew/etc/bash_completion.d"),
         PathBuf::from(format!("{xdg_data}/bash-completion/completions")),
     ];
+    for base in collect_xdg_data_dirs() {
+        dirs.push(PathBuf::from(format!("{base}/bash-completion/completions")));
+    }
     if let Ok(hb) = std::env::var("HOMEBREW_PREFIX") {
         let hb = hb.trim_end_matches('/');
         if !hb.is_empty() {
@@ -457,10 +608,16 @@ fn collect_bash_comp_dirs(home: &str) -> Vec<PathBuf> {
             dirs.push(PathBuf::from(format!("{hb}/etc/bash_completion.d")));
         }
     }
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        let p = prefix.trim_end_matches('/');
+        if !p.is_empty() {
+            dirs.push(PathBuf::from(format!("{p}/share/bash-completion/completions")));
+        }
+    }
     dirs
 }
 
-fn collect_man_dirs() -> Vec<PathBuf> {
+fn collect_man_dirs(home: &str) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
     let mut add_base = |base: &str| {
@@ -478,10 +635,23 @@ fn collect_man_dirs() -> Vec<PathBuf> {
     add_base("/usr/share/man");
     add_base("/usr/local/share/man");
     add_base("/opt/homebrew/share/man");
+    add_base("/home/linuxbrew/.linuxbrew/share/man");
+    add_base("/opt/local/share/man");
+    add_base("/run/current-system/sw/share/man");
+    add_base(&format!("{home}/.nix-profile/share/man"));
+    for base in collect_xdg_data_dirs() {
+        add_base(&format!("{base}/man"));
+    }
     if let Ok(hb) = std::env::var("HOMEBREW_PREFIX") {
         let hb = hb.trim_end_matches('/');
         if !hb.is_empty() {
             add_base(&format!("{hb}/share/man"));
+        }
+    }
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        let p = prefix.trim_end_matches('/');
+        if !p.is_empty() {
+            add_base(&format!("{p}/share/man"));
         }
     }
     if let Ok(mp) = std::env::var("MANPATH") {
@@ -495,7 +665,12 @@ fn collect_man_dirs() -> Vec<PathBuf> {
 }
 
 impl CommandIndex {
+    #[allow(dead_code)]
     pub fn build() -> Self {
+        Self::build_with_extras(&[], &[])
+    }
+
+    pub fn build_with_extras(extra_exec_dirs: &[PathBuf], extra_fpath_dirs: &[PathBuf]) -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let mut zsh_specs: HashMap<String, Vec<PathBuf>> = HashMap::new();
         let mut fish_specs: HashMap<String, PathBuf> = HashMap::new();
@@ -503,7 +678,7 @@ impl CommandIndex {
         let mut man_pages: HashSet<String> = HashSet::new();
         let apropos_map = load_apropos_summaries();
 
-        for (d, rec) in collect_zsh_comp_dirs(&home) {
+        for (d, rec) in collect_zsh_comp_dirs(&home, extra_fpath_dirs) {
             collect_zsh_specs_in_dir(&d, rec, 0, &mut zsh_specs);
         }
         for d in collect_fish_comp_dirs(&home) {
@@ -512,14 +687,16 @@ impl CommandIndex {
         for d in collect_bash_comp_dirs(&home) {
             scan_bash_specs(&d, &mut bash_specs);
         }
-        for d in collect_man_dirs() {
+        for d in collect_man_dirs(&home) {
             scan_man_dir(&d, &mut man_pages);
         }
 
         let mut commands: HashMap<String, CommandMeta> = HashMap::new();
 
         for b in ZSH_BUILTINS {
-            let has_spec = zsh_specs.contains_key(*b) || fish_specs.contains_key(*b);
+            let has_spec = zsh_specs.contains_key(*b)
+                || fish_specs.contains_key(*b)
+                || bash_specs.contains_key(*b);
             let has_man = man_pages.contains(*b);
             let summary = curated_description(b)
                 .map(|s| s.to_string())
@@ -544,7 +721,7 @@ impl CommandIndex {
             );
         }
 
-        for dir in collect_exec_dirs(&home) {
+        for dir in collect_exec_dirs(&home, extra_exec_dirs) {
             let entries = match fs::read_dir(&dir) {
                 Ok(e) => e,
                 Err(_) => continue,
@@ -669,7 +846,7 @@ impl CommandIndex {
             .commands
             .iter()
             .filter(|(name, meta)| {
-                // Guarantee zero flag-like tokens or single-punct aliases pollute the command menu
+                // Exclude flag-like tokens and test bracket builtins from the command menu
                 !name.starts_with('-')
                     && name.as_str() != "["
                     && name.as_str() != "[["

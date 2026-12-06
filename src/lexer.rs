@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 #[allow(dead_code)]
@@ -279,6 +279,12 @@ fn is_noarg_wrapper(tok: &str) -> bool {
             | "time"
             | "nohup"
             | "setsid"
+            | "caffeinate"
+            | "chronic"
+            | "unbuffer"
+            | "rlwrap"
+            | "proxychains"
+            | "proxychains4"
             | "!"
             | "coproc"
     )
@@ -290,20 +296,36 @@ fn wrapper_flag_takes_arg(wrapper: &str, flag: &str) -> bool {
             flag,
             "-u" | "-g" | "-C" | "-D" | "-h" | "-p" | "-r" | "-t" | "-T" | "-U"
         ),
+        "doas" => matches!(flag, "-u" | "-C"),
+        "pkexec" => flag == "--user",
         "env" => matches!(flag, "-u" | "-C" | "-S" | "-P"),
         "nice" => flag == "-n",
         "timeout" => matches!(flag, "-k" | "-s"),
         "ionice" => matches!(flag, "-c" | "-n" | "-p" | "-P" | "-u"),
+        "watch" => matches!(flag, "-n" | "--interval"),
+        "strace" => matches!(flag, "-e" | "-o" | "-p" | "-s" | "-u" | "-S"),
+        "stdbuf" => matches!(flag, "-i" | "-o" | "-e"),
+        "taskset" => matches!(flag, "-c" | "-p"),
+        "chrt" => flag == "-p",
+        "firejail" => matches!(flag, "--profile" | "--private" | "--net" | "--name"),
+        "distrobox-enter" => matches!(flag, "-n" | "--name"),
         _ => false,
     }
 }
 
-fn canonicalize_cmd(raw: &str) -> Option<String> {
+fn canonicalize_cmd(raw: &str, aliases: Option<&HashMap<String, String>>) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
+    if let Some(map) = aliases {
+        if let Some(target) = map.get(raw) {
+            if !target.is_empty() {
+                return Some(target.clone());
+            }
+        }
+    }
     match raw {
-        "ll" | "la" => return Some("ls".to_string()),
+        "ll" | "la" | "l" => return Some("ls".to_string()),
         _ => {}
     }
     if raw.contains('/') {
@@ -333,20 +355,16 @@ fn collect_used_flags(args: &[String]) -> HashSet<String> {
             }
         } else if a.starts_with('-') && a.len() >= 2 {
             used.insert(a.clone());
-            if !a.contains('=')
-                && a.len() <= 5
-                && a[1..].chars().all(|c| c.is_ascii_alphabetic())
-            {
-                for c in a[1..].chars() {
-                    used.insert(format!("-{c}"));
-                }
-            }
         }
     }
     used
 }
 
 pub fn parse(buffer: &str) -> ParsedContext {
+    parse_with_aliases(buffer, None)
+}
+
+pub fn parse_with_aliases(buffer: &str, aliases: Option<&HashMap<String, String>>) -> ParsedContext {
     let seg_start = find_active_segment_start(buffer);
     let (tokens, ends_with_space) = tokenize_segment(buffer, seg_start);
 
@@ -398,7 +416,20 @@ pub fn parse(buffer: &str) -> ParsedContext {
         }
         if matches!(
             tok.as_str(),
-            "sudo" | "env" | "nice" | "timeout" | "ionice"
+            "sudo"
+                | "doas"
+                | "pkexec"
+                | "env"
+                | "nice"
+                | "timeout"
+                | "ionice"
+                | "watch"
+                | "strace"
+                | "stdbuf"
+                | "taskset"
+                | "chrt"
+                | "firejail"
+                | "distrobox-enter"
         ) {
             let wrapper = tok.clone();
             let mut w_args = Vec::new();
@@ -505,7 +536,7 @@ pub fn parse(buffer: &str) -> ParsedContext {
     }
 
     let raw_cmd = completed_tokens[i].text.clone();
-    let cmd = canonicalize_cmd(&raw_cmd);
+    let cmd = canonicalize_cmd(&raw_cmd, aliases);
     let args: Vec<String> = completed_tokens[i + 1..]
         .iter()
         .map(|t| t.text.clone())

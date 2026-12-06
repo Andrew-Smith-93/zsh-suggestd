@@ -142,13 +142,6 @@ fn extract_named_function_block(content: &str, func_names: &[&str]) -> Option<St
     None
 }
 
-fn extract_subcmd_function_block(content: &str, cmd: &str, subcmd: &str) -> Option<String> {
-    let n1 = format!("_{cmd}-{subcmd}");
-    let n2 = format!("_{cmd}_{subcmd}");
-    let n3 = format!("_{cmd}__{subcmd}");
-    extract_named_function_block(content, &[&n1, &n2, &n3])
-}
-
 fn count_subcmd_functions(content: &str, cmd: &str) -> usize {
     let p1 = format!("_{cmd}-");
     let p2 = format!("_{cmd}_");
@@ -622,10 +615,90 @@ fn extract_subcommands_from_lines(lines: &[String], subcmds: &mut Vec<SubcmdSpec
     }
 }
 
+fn extract_subcmd_function_block_chain(content: &str, cmd: &str, subcmds: &[&str]) -> Option<String> {
+    if subcmds.is_empty() {
+        return None;
+    }
+    let joined_hyphen = subcmds.join("-");
+    let joined_under = subcmds.join("_");
+    let cands = [
+        format!("_{cmd}-{joined_hyphen}"),
+        format!("_{cmd}_{joined_under}"),
+        format!("_{cmd}__{joined_under}"),
+        format!("_{cmd}-{joined_under}"),
+        format!("_{cmd}_{joined_hyphen}"),
+    ];
+    let refs: Vec<&str> = cands.iter().map(String::as_str).collect();
+    if let Some(block) = extract_named_function_block(content, &refs) {
+        return Some(block);
+    }
+    if subcmds.len() > 1 {
+        if let Some(&last) = subcmds.last() {
+            let l1 = format!("_{cmd}-{last}");
+            let l2 = format!("_{cmd}_{last}");
+            let l3 = format!("_{cmd}__{last}");
+            return extract_named_function_block(content, &[&l1, &l2, &l3]);
+        }
+    }
+    None
+}
+
+fn extract_inline_describe_subcommands(lines: &[String], subcmds: &mut Vec<SubcmdSpec>) {
+    let mut sub_lines = Vec::new();
+    let mut in_cmd_block = false;
+    let mut depth = 0i32;
+
+    for raw in lines {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        if !in_cmd_block {
+            if ((lower.contains("commands=(") || lower.contains("subcommands=(") || lower.contains("cmds=("))
+                && !t.starts_with("'-")
+                && !t.starts_with("\"-")
+                && !t.starts_with("--")
+                && !t.starts_with("'{"))
+                || lower.starts_with("_describe ") && (lower.contains("command") || lower.contains("subcommand"))
+            {
+                in_cmd_block = true;
+                depth = t.matches('(').count() as i32 - t.matches(')').count() as i32;
+                sub_lines.push(raw.clone());
+                if depth <= 0 && !t.ends_with('(') {
+                    in_cmd_block = false;
+                }
+            }
+        } else {
+            depth += t.matches('(').count() as i32;
+            depth -= t.matches(')').count() as i32;
+            sub_lines.push(raw.clone());
+            if depth <= 0 {
+                in_cmd_block = false;
+            }
+        }
+    }
+    if !sub_lines.is_empty() {
+        extract_subcommands_from_lines(&sub_lines, subcmds);
+    }
+}
+
+#[allow(dead_code)]
 pub fn parse_zsh_completion_files(
     paths: &[std::path::PathBuf],
     cmd: &str,
     subcmd: Option<&str>,
+) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
+    match subcmd {
+        Some(s) => parse_zsh_completion_files_chain(paths, cmd, &[s]),
+        None => parse_zsh_completion_files_chain(paths, cmd, &[]),
+    }
+}
+
+pub fn parse_zsh_completion_files_chain(
+    paths: &[std::path::PathBuf],
+    cmd: &str,
+    subcmds_chain: &[&str],
 ) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
     let mut subcmds = Vec::new();
     let mut flags = Vec::new();
@@ -635,14 +708,15 @@ pub fn parse_zsh_completion_files(
             continue;
         };
 
-        if let Some(sub) = subcmd {
-            let Some(block) = extract_subcmd_function_block(&content, cmd, sub) else {
+        if !subcmds_chain.is_empty() {
+            let Some(block) = extract_subcmd_function_block_chain(&content, cmd, subcmds_chain) else {
                 continue;
             };
             let logical = join_backslash_lines(&block);
             for line in &logical {
                 extract_flags_from_line(line, &mut flags);
             }
+            extract_inline_describe_subcommands(&logical, &mut subcmds);
         } else {
             let main_fn = format!("_{cmd}");
             let scoped_flags = if count_subcmd_functions(&content, cmd) >= 3 {
@@ -661,6 +735,12 @@ pub fn parse_zsh_completion_files(
             if let Some(sub_text) = extract_named_function_block(&content, &[&cmds_fn]) {
                 let sub_lines = join_backslash_lines(&sub_text);
                 extract_subcommands_from_lines(&sub_lines, &mut subcmds);
+            }
+            if subcmds.is_empty() {
+                if let Some(main_block) = scoped_flags.or_else(|| extract_named_function_block(&content, &[&main_fn])) {
+                    let main_lines = join_backslash_lines(&main_block);
+                    extract_inline_describe_subcommands(&main_lines, &mut subcmds);
+                }
             }
         }
 
@@ -720,5 +800,49 @@ _arguments -C -S \
         assert_eq!(subcmds.len(), 2);
         assert_eq!(subcmds[0].name, "start");
         assert_eq!(subcmds[1].name, "restart");
+    }
+
+    #[test]
+    fn test_nested_subcommand_and_inline_describe() {
+        let sample = r#"
+_demo() {
+  local -a commands=(
+    "compose:Docker Compose"
+  )
+  _describe 'command' commands
+}
+_demo_compose() {
+  local -a subcommands=(
+    "up:Create and start containers"
+    "down:Stop and remove containers"
+  )
+  _arguments '--project-name=[Specify project name]:name'
+}
+_demo_compose_up() {
+  _arguments \
+    {-d,--detach}'[Detached mode: Run containers in the background]' \
+    '--build[Build images before starting containers]'
+}
+"#;
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("zsh_comp_nested_{uniq}.zsh"));
+        fs::write(&path, sample).unwrap();
+
+        let (top_subs, _) = parse_zsh_completion_files_chain(std::slice::from_ref(&path), "demo", &[]);
+        assert_eq!(top_subs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["compose"]);
+
+        let (c_subs, c_flags) = parse_zsh_completion_files_chain(std::slice::from_ref(&path), "demo", &["compose"]);
+        assert!(c_subs.iter().any(|s| s.name == "up"));
+        assert!(c_subs.iter().any(|s| s.name == "down"));
+        assert!(c_flags.iter().any(|f| f.long.as_deref() == Some("--project-name")));
+
+        let (_, up_flags) = parse_zsh_completion_files_chain(std::slice::from_ref(&path), "demo", &["compose", "up"]);
+        assert!(up_flags.iter().any(|f| f.short.as_deref() == Some("-d") && f.long.as_deref() == Some("--detach")));
+        assert!(up_flags.iter().any(|f| f.long.as_deref() == Some("--build")));
+
+        let _ = fs::remove_file(&path);
     }
 }

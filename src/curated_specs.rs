@@ -43,7 +43,26 @@ pub fn curated_flag_rank(
         ("systemctl", _) => &["--user", "--now", "--no-pager", "-l", "-n"],
         ("journalctl", _) => &["-u", "--user", "-f", "-n", "-e", "-x", "--since", "-p"],
         ("docker", Some("run")) => &["-d", "-it", "-i", "-t", "-p", "-v", "-e", "--name", "--rm", "--network"],
+        ("docker", Some("compose")) | ("docker", Some("compose up")) => &["-d", "--build", "-f", "--profile", "-p", "--wait", "--force-recreate"],
+        ("docker", Some("compose logs")) => &["-f", "--tail", "-t", "--since"],
         ("docker", _) => &["-H", "--context", "-D", "-l"],
+        ("podman", Some("run")) => &["-d", "-it", "-i", "-t", "-p", "-v", "-e", "--name", "--rm", "--network"],
+        ("podman", Some("compose")) | ("podman", Some("compose up")) => &["-d", "--build", "-f", "-p"],
+        ("podman", _) => &["--remote", "--connection", "-l"],
+        ("kubectl", Some("get")) => &["-n", "-A", "-o", "-w", "-l", "--show-labels"],
+        ("kubectl", Some("logs")) => &["-f", "-n", "-c", "--tail", "--previous", "--since"],
+        ("kubectl", Some("apply")) => &["-f", "-k", "-n", "--dry-run"],
+        ("kubectl", _) => &["-n", "-A", "--context", "-o", "-f"],
+        ("brew", _) => &["--cask", "--formula", "--verbose", "--dry-run", "-q"],
+        ("pacman", _) => &["-S", "-Syu", "-Ss", "-Si", "-R", "-Rns", "-Q", "-Qs", "-U", "--noconfirm"],
+        ("dnf", _) => &["-y", "-q", "-v", "--refresh", "--enablerepo", "--disablerepo"],
+        ("just", _) => &["-l", "-f", "-d", "-n", "-u", "--choose", "--evaluate"],
+        ("uv", Some("run")) => &["--with", "--python", "-p", "--no-project", "--isolated"],
+        ("uv", _) => &["-q", "-v", "--python", "--offline", "--no-cache"],
+        ("bun", _) => &["--watch", "--hot", "-d", "-D", "--production"],
+        ("npm", _) => &["-D", "--save-dev", "-g", "--global", "-w", "--workspace", "--silent"],
+        ("gh", Some("pr")) => &["-w", "--web", "-t", "--title", "-b", "--body", "-B", "--base", "-s", "--state"],
+        ("gh", Some("issue")) => &["-w", "--web", "-t", "--title", "-b", "--body", "-l", "--label", "-s", "--state"],
         ("git", Some("commit")) => &["-m", "-a", "--amend", "-v", "-p", "-s", "--no-verify", "-e"],
         ("git", Some("log")) => &["--oneline", "-n", "--graph", "--stat", "-p", "--all"],
         ("git", Some("push")) => &["-u", "--tags", "--force-with-lease", "--dry-run"],
@@ -80,9 +99,33 @@ pub fn curated_subcmd_rank(cmd: &str, name: &str) -> Option<usize> {
             "mask",
             "unmask",
         ],
-        "docker" => &[
+        "docker" | "podman" => &[
             "ps", "run", "exec", "logs", "compose", "build", "images", "stop", "start", "restart",
             "rm", "rmi", "pull", "push", "network", "volume", "system",
+        ],
+        "docker compose" | "podman compose" => &[
+            "up", "down", "logs", "ps", "exec", "build", "pull", "restart", "stop", "start", "config",
+        ],
+        "kubectl" => &[
+            "get", "describe", "logs", "apply", "delete", "exec", "port-forward", "config", "rollout",
+            "ctx", "ns", "top", "create", "edit",
+        ],
+        "brew" => &[
+            "install", "uninstall", "upgrade", "update", "search", "info", "list", "services",
+            "cleanup", "doctor", "tap", "outdated",
+        ],
+        "dnf" => &[
+            "install", "remove", "upgrade", "update", "search", "info", "list", "provides", "autoremove",
+            "clean", "repolist",
+        ],
+        "uv" => &[
+            "run", "sync", "add", "remove", "pip", "venv", "python", "tool", "init", "lock", "build",
+        ],
+        "bun" => &[
+            "run", "install", "add", "remove", "test", "dev", "build", "x", "upgrade", "init",
+        ],
+        "npm" => &[
+            "install", "run", "test", "start", "build", "uninstall", "update", "exec", "init", "audit",
         ],
         "apt" | "apt-get" => &[
             "update",
@@ -115,6 +158,8 @@ pub fn curated_subcmd_rank(cmd: &str, name: &str) -> Option<usize> {
             "install", "init",
         ],
         "gh" => &["repo", "pr", "issue", "auth", "gist", "release", "workflow", "run", "status"],
+        "gh pr" => &["list", "view", "checkout", "create", "merge", "status", "diff", "checks"],
+        "gh issue" => &["list", "view", "create", "close", "reopen", "status", "comment"],
         _ => return None,
     };
     list.iter().position(|&s| s == name)

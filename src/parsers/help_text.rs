@@ -33,9 +33,48 @@ const PKG_TRUSTED_DIRS: &[&str] = &[
     "/usr/local/sbin/",
     "/opt/homebrew/bin/",
     "/opt/homebrew/sbin/",
+    "/home/linuxbrew/.linuxbrew/bin/",
+    "/home/linuxbrew/.linuxbrew/sbin/",
+    "/opt/local/bin/",
+    "/opt/local/sbin/",
+    "/run/current-system/sw/bin/",
+    "/etc/profiles/per-user/",
+    "/snap/bin/",
+    "/var/lib/flatpak/exports/bin/",
     "/nix/store/",
     "/nix/var/nix/profiles/",
 ];
+
+fn opt_in_trusted_probe_dirs() -> Vec<String> {
+    let mut out = Vec::new();
+    let env_val = std::env::var("ZSH_SUGGESTD_TRUSTED_PROBE_DIRS").ok();
+    let cfg_val = crate::tui::ai::load_config_map()
+        .get("TRUSTED_PROBE_DIRS")
+        .cloned();
+    for src in [env_val, cfg_val].into_iter().flatten() {
+        for raw in src.split(':') {
+            let trimmed = raw.trim().trim_end_matches('/');
+            if trimmed.is_empty() || !Path::new(trimmed).is_absolute() {
+                continue;
+            }
+            if let Ok(canon) = fs::canonicalize(trimmed) {
+                if let Ok(meta) = fs::symlink_metadata(&canon) {
+                    if meta.is_dir() && (meta.mode() & 0o022) == 0 {
+                        let uid = current_uid();
+                        if meta.uid() == 0 || meta.uid() == uid {
+                            let mut s = canon.to_string_lossy().to_string();
+                            if !s.ends_with('/') {
+                                s.push('/');
+                            }
+                            out.push(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 
 pub fn is_safe_to_probe(cmd: &str, bin_path: Option<&Path>) -> bool {
     if cmd.is_empty()
@@ -58,7 +97,10 @@ pub fn is_safe_to_probe(cmd: &str, bin_path: Option<&Path>) -> bool {
     let s = canon.to_string_lossy();
     let in_root_dir = ROOT_TRUSTED_DIRS.iter().any(|d| s.starts_with(d));
     let in_pkg_dir = PKG_TRUSTED_DIRS.iter().any(|d| s.starts_with(d));
-    if !in_root_dir && !in_pkg_dir {
+    let in_opt_dir = opt_in_trusted_probe_dirs()
+        .iter()
+        .any(|d| s.starts_with(d.as_str()));
+    if !in_root_dir && !in_pkg_dir && !in_opt_dir {
         return false;
     }
 
@@ -327,6 +369,18 @@ fn extract_possible_values(text: &str) -> Vec<String> {
     Vec::new()
 }
 
+fn visual_indent(line: &str) -> usize {
+    let mut n = 0usize;
+    for b in line.bytes() {
+        match b {
+            b' ' => n += 1,
+            b'\t' => n += 4,
+            _ => break,
+        }
+    }
+    n
+}
+
 fn is_cmd_section_header(trimmed: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     let exactish = [
@@ -343,13 +397,25 @@ fn is_cmd_section_header(trimmed: &str) -> bool {
         "unit file commands:",
         "machine commands:",
         "plumbing commands:",
+        "the commands are:",
+        "all commands:",
+        "subgroups:",
+        "core commands:",
+        "general commands:",
+        "additional commands:",
+        "actions:",
+        "operations:",
+        "positional arguments:",
         "command",
         "commands",
     ];
     if exactish.contains(&lower.as_str()) {
         return true;
     }
-    if lower.ends_with(" commands:") || lower.starts_with("management commands") {
+    if lower.ends_with(" commands:")
+        || lower.starts_with("management commands")
+        || lower.ends_with(" subgroups:")
+    {
         return true;
     }
     // git help groups
@@ -368,6 +434,37 @@ fn is_non_cmd_header(trimmed: &str) -> bool {
     (lower.ends_with(':') && !is_cmd_section_header(trimmed))
         || lower.starts_with("run '")
         || lower.starts_with("usage:")
+}
+
+fn try_parse_argparse_choices(trimmed: &str) -> Vec<SubcmdSpec> {
+    let Some(rest) = trimmed.strip_prefix('{') else {
+        return Vec::new();
+    };
+    let Some(close) = rest.find('}') else {
+        return Vec::new();
+    };
+    let inner = &rest[..close];
+    if !inner.contains(',') {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for raw in inner.split(',') {
+        let name = raw.trim();
+        if !name.is_empty()
+            && name.len() <= 30
+            && name.bytes().next().unwrap().is_ascii_lowercase()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            out.push(SubcmdSpec {
+                name: name.to_string(),
+                desc: "Subcommand".to_string(),
+                source: "help".to_string(),
+            });
+        }
+    }
+    out
 }
 
 fn try_parse_subcmd_line(trimmed: &str) -> Option<(String, String)> {
@@ -423,7 +520,7 @@ pub fn parse_help_output(text: &str) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
 
     while i < lines.len() {
         let raw = lines[i];
-        let indent = raw.chars().take_while(|c| *c == ' ').count();
+        let indent = visual_indent(raw);
         let trimmed = raw.trim();
 
         if trimmed.is_empty() {
@@ -441,8 +538,8 @@ pub fn parse_help_output(text: &str) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
             in_cmd_section = false;
         }
 
-        // Option detection: indented 1..=10 spaces, starts with `-` followed by alnum or `-`
-        if (1..=10).contains(&indent) && trimmed.starts_with('-') {
+        // Option detection: indented 1..=12 columns, starts with `-` followed by alnum or `-`
+        if (1..=12).contains(&indent) && trimmed.starts_with('-') {
             let after_dash = trimmed.chars().nth(1);
             if after_dash
                 .map(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -464,7 +561,7 @@ pub fn parse_help_output(text: &str) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
                         if next_trim.is_empty() {
                             break;
                         }
-                        let next_indent = next_raw.chars().take_while(|c| *c == ' ').count();
+                        let next_indent = visual_indent(next_raw);
                         if next_indent <= indent || next_trim.starts_with('-') {
                             break;
                         }
@@ -517,6 +614,11 @@ pub fn parse_help_output(text: &str) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
 
         // Subcommand detection inside command section
         if in_cmd_section && (1..=8).contains(&indent) {
+            for ap in try_parse_argparse_choices(trimmed) {
+                if !subcmds.iter().any(|s: &SubcmdSpec| s.name == ap.name) {
+                    subcmds.push(ap);
+                }
+            }
             if let Some((name, desc)) = try_parse_subcmd_line(trimmed) {
                 if !subcmds.iter().any(|s: &SubcmdSpec| s.name == name) {
                     subcmds.push(SubcmdSpec {
@@ -534,15 +636,27 @@ pub fn parse_help_output(text: &str) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
     (subcmds, flags)
 }
 
+#[allow(dead_code)]
 pub fn probe_help(
     cmd: &str,
     subcmd: Option<&str>,
     bin_path: Option<&Path>,
 ) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
+    match subcmd {
+        Some(s) => probe_help_chain(cmd, &[s], bin_path),
+        None => probe_help_chain(cmd, &[], bin_path),
+    }
+}
+
+pub fn probe_help_chain(
+    cmd: &str,
+    subcmds: &[&str],
+    bin_path: Option<&Path>,
+) -> (Vec<SubcmdSpec>, Vec<FlagSpec>) {
     if !is_safe_to_probe(cmd, bin_path) {
         return (Vec::new(), Vec::new());
     }
-    if let Some(sub) = subcmd {
+    for sub in subcmds {
         if sub.is_empty() || sub.starts_with('-') || sub.chars().any(char::is_control) {
             return (Vec::new(), Vec::new());
         }
@@ -552,18 +666,19 @@ pub fn probe_help(
     };
 
     if cmd == "git" {
-        if let Some(sub) = subcmd {
-            if let Some(txt) = run_cmd_bounded(bin, &[sub, "-h"], &[], 2000, 262_144) {
-                return parse_help_output(&txt);
+        if let Some(&sub) = subcmds.first() {
+            if subcmds.len() == 1 {
+                if let Some(txt) = run_cmd_bounded(bin, &[sub, "-h"], &[], 2000, 262_144) {
+                    return parse_help_output(&txt);
+                }
+                return (Vec::new(), Vec::new());
             }
-            return (Vec::new(), Vec::new());
         } else if let Some(txt) = run_cmd_bounded(bin, &["--help"], &[], 2000, 262_144) {
             return parse_help_output(&txt);
         }
-        return (Vec::new(), Vec::new());
     }
 
-    if cmd == "cargo" && subcmd.is_none() {
+    if cmd == "cargo" && subcmds.is_empty() {
         let mut all_sub = Vec::new();
         let mut all_flags = Vec::new();
         if let Some(txt) = run_cmd_bounded(bin, &["--list"], &[], 2500, 262_144) {
@@ -582,19 +697,31 @@ pub fn probe_help(
         return (all_sub, all_flags);
     }
 
-    let args: Vec<&str> = match subcmd {
-        Some(sub) => vec![sub, "--help"],
-        None => vec!["--help"],
-    };
+    let mut args: Vec<&str> = subcmds.to_vec();
+    args.push("--help");
     if let Some(txt) = run_cmd_bounded(bin, &args, &[], 2500, 262_144) {
         let (sc, fl) = parse_help_output(&txt);
         if !sc.is_empty() || !fl.is_empty() {
             return (sc, fl);
         }
     }
-    if subcmd.is_none() {
-        if let Some(txt) = run_cmd_bounded(bin, &["-h"], &[], 2000, 131_072) {
-            return parse_help_output(&txt);
+    if !subcmds.is_empty() {
+        let mut help_args = vec!["help"];
+        help_args.extend_from_slice(subcmds);
+        if let Some(txt) = run_cmd_bounded(bin, &help_args, &[], 2000, 131_072) {
+            let (sc, fl) = parse_help_output(&txt);
+            if !sc.is_empty() || !fl.is_empty() {
+                return (sc, fl);
+            }
+        }
+        return (Vec::new(), Vec::new());
+    }
+    for flag in ["-h", "-help"] {
+        if let Some(txt) = run_cmd_bounded(bin, &[flag], &[], 2000, 131_072) {
+            let (sc, fl) = parse_help_output(&txt);
+            if !sc.is_empty() || !fl.is_empty() {
+                return (sc, fl);
+            }
         }
     }
     (Vec::new(), Vec::new())
@@ -660,6 +787,19 @@ Commands:
         assert_eq!(hsc.len(), 2);
         assert_eq!(hsc[0].name, "activewindow");
         assert_eq!(hsc[1].name, "dispatch");
+
+        let tab_help = "Options:\n\t-json\tOutput JSON format\n\t-timeout duration\tRequest timeout\n";
+        let (_, tfl) = parse_help_output(tab_help);
+        assert_eq!(tfl.len(), 2);
+        assert_eq!(tfl[0].short.as_deref(), Some("-json"));
+        assert_eq!(tfl[1].short.as_deref(), Some("-timeout"));
+
+        let argparse_help = "positional arguments:\n  {start,stop,status}   Action\n";
+        let (asc, _) = parse_help_output(argparse_help);
+        assert_eq!(
+            asc.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            vec!["start", "stop", "status"]
+        );
     }
 
     #[test]
