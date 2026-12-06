@@ -1,23 +1,55 @@
 # zsh-suggestd
 
-Zero-dependency Rust daemon, interactive visual Command Builder TUI, and preset-only Zsh autocomplete (`zsh-autosuggestions` strategy)—designed so anyone can discover, understand, and build terminal commands without memorizing flags or polluting history (while keeping `~/.zsh_history` 100% intact for `Ctrl+R` and history navigation).
+[![Crates.io](https://img.shields.io/crates/v/zsh-suggestd.svg)](https://crates.io/crates/zsh-suggestd)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Andrew-Smith-93/zsh-suggestd/blob/main/LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20crates-brightgreen.svg)](#features)
+[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-informational.svg)](#quick-start)
+
+Zero-dependency Rust **visual terminal Command Builder TUI** + **background preset-only autocomplete daemon** for Zsh—built so anyone can discover, understand, and assemble terminal commands visually without memorizing flags, polluting `~/.zsh_history`, or pulling external crates.
 
 Works across **Linux** (Debian/Ubuntu, Arch, Fedora, openSUSE, Alpine) and **macOS** (Apple Silicon & Intel).
 
-## Features
+---
 
-- **Custom Visual Command Builder TUI (`Ctrl+Space`):**
-  - **One Flicker-Free Screen:** Built natively in pure Rust (`/dev/tty` raw mode, SGR mouse click/scroll support, synchronized frames) with a **pinned Command Bar** showing colorized token pills, plain-English live explanation, `[ ↶ Undo ]`, `[ ✕ Clear ]`, and yellow `⚠` safety cautions for destructive/admin commands (`rm`, `dd`, `shred`, `mkfs*`, `wipefs`, `sudo`).
-  - **Short & Simple Descriptions:** Concise 2–5 word plain-English descriptions with clean **6-tab** navigation (`★ Popular`, `✦ Guided`, `✦ Ask AI`, `Files`, `System`, `All`) and progressive **Top-6** disclosure + clickable **`▾ Show all`** toggles.
-  - **Typo-Tolerant Goal Search & 20 Guided Walkthroughs:** Type what you want to do in plain English—even with typos (e.g., `"fnd big fil"`, `"unzp"`, `"kil port"`)—and answer simple step-by-step questions with live command preview, local file picking, SSH hosts, and service units. Package/service/log walkthroughs automatically adapt to your OS/distro (`apt`, `pacman`, `dnf`, `brew`, `zypper`, `apk`, `systemctl`/`rc-service`/`launchctl`, `lsof`/`ss`, `journalctl`/`log`).
-  - **Optional Multi-Provider AI (`Ctrl+A` / `✦ Ask AI`):** Type a natural-language prompt and get a single command, plain-English summary, and per-flag explanation (`How this works:`), plus `[ Customize in Builder ]`, `[ ▶ Run Now ]`, and `[ ✎ Put on Prompt ]`. Everything else works 100% offline with zero AI required.
-- **Preset-only inline autofill (`ZSH_AUTOSUGGEST_STRATEGY=(suggestd)`):** Ghost-text suggestions come strictly from installed binaries, Zsh builtins, Zsh/Fish/Bash completions, bounded safe `--help`/`-h` parsing, `man` pages, and dynamic targets (SSH config, systemd units, `Makefile`/`package.json` scripts)—never typos from history. (TUI `Ctrl+Space` and inline flag cycling `Alt+J`/`Alt+K` also work standalone without `zsh-autosuggestions` or Oh My Zsh.)
-- **Zero external crate dependencies:** Compiles offline with Rust `std`.
-- **Sub-millisecond Zsh IPC:** Uses Zsh's native `zsh/net/socket` (`zsocket`) over Unix sockets (`$XDG_RUNTIME_DIR/zsh-suggestd.sock` when verified `0700` user-owned, else `/tmp/zsh-suggestd-$UID/daemon.sock`) with zero per-keystroke process forks.
+## What's Inside (Both the Visual TUI & Background Daemon in One Binary)
 
-## Quick Install
+Installing `zsh-suggestd` gives you **two tightly integrated terminal tools** inside one single zero-dependency binary:
 
-Requirements: `zsh`, Rust (`cargo`), and `git` (`curl` only needed if you use HTTPS AI APIs).
+| Component | How You Use It | What It Does |
+|---|---|---|
+| **Visual Command Builder TUI** | Press **`Ctrl+Space`** in Zsh (or run `zsh-suggestd tui`) | Opens a full-screen interactive terminal UI (mouse + keyboard) with plain-English command descriptions, typo-tolerant **Guided Walkthroughs**, visual flag checkboxes, pipe/chain builders, yellow `⚠` safety cautions, and optional **Ask AI** (`Ctrl+A`). |
+| **Background Preset Daemon** | Auto-started on Zsh startup (`zsh-suggestd daemon` / `systemd --user`) | Indexes installed binaries, Zsh/Fish/Bash completions, bounded `--help`, `man` pages, SSH hosts, systemd units, and `Makefile`/`package.json` scripts—serving sub-millisecond ghost-text autofill (`zsh-autosuggestions`) and inline flag cycling (`Alt+J` / `Alt+K`) with zero per-keystroke forks. |
+
+> You never have to leave your terminal, `~/.zsh_history` is never modified or queried for suggestions, and everything except optional `Ask AI` runs **100% offline**.
+
+---
+
+## Quick Start
+
+Requirements: `zsh` and Rust (`cargo`) (`curl` only needed if you use HTTPS AI APIs).
+
+### Option 1 — Install via Cargo (`crates.io`, 2 commands)
+
+```sh
+cargo install zsh-suggestd
+echo 'eval "$(zsh-suggestd init zsh)"' >> "${ZDOTDIR:-$HOME}/.zshrc"
+```
+
+Open a new Zsh session and press **`Ctrl+Space`**. On macOS and non-systemd Linux, `eval "$(zsh-suggestd init zsh)"` automatically manages the background daemon for you on interactive shell startup.
+
+<details>
+<summary>Optional on Linux: enable systemd user service (Cargo installs)</summary>
+
+```sh
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+zsh-suggestd init systemd > "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/zsh-suggestd.service"
+systemctl --user daemon-reload
+systemctl --user enable --now zsh-suggestd.service
+```
+
+</details>
+
+### Option 2 — Build & Install from Source
 
 ```sh
 git clone https://github.com/Andrew-Smith-93/zsh-suggestd.git
@@ -28,7 +60,7 @@ cd zsh-suggestd
 Then open a new terminal (or run `source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/zsh-suggestd.zsh"`) and press **`Ctrl+Space`**.
 
 <details>
-<summary>Manual Install (Linux &amp; macOS)</summary>
+<summary>Manual Source Install (Linux &amp; macOS)</summary>
 
 ```sh
 cargo test
@@ -55,9 +87,71 @@ export PATH="$HOME/.local/bin:$PATH"
 
 </details>
 
+---
+
+## Walkthrough: Using `zsh-suggestd` Step by Step
+
+### 1. Press `Ctrl+Space` to Open the Visual Command Builder
+
+From any Zsh prompt, press **`Ctrl+Space`**. You get a flicker-free native terminal UI with a **pinned Command Bar** at the top, **6 clean tabs** (`★ Popular`, `✦ Guided`, `✦ Ask AI`, `Files`, `System`, `All`), plain-English descriptions (2–5 words), and progressive **Top-6** results (click `▾ Show all` anytime). Click with your mouse or navigate with `↑` / `↓` and `Tab`.
+
+![zsh-suggestd Home Screen](https://raw.githubusercontent.com/Andrew-Smith-93/zsh-suggestd/main/docs/screenshots/01-home.png)
+
+### 2. Type What You Want in Plain English (Typos OK!) → Guided Walkthroughs
+
+Don't remember whether the command is `find`, `fd`, `rg`, `tar`, or `ss`? Just type your goal—even with typos like `fnd big fil`, `unzp`, or `kil port`.
+
+`zsh-suggestd` fuzzy-matches your goal to **20 interactive Guided Walkthroughs** and walks you step-by-step with live command previews, local file pickers, SSH hosts from `~/.ssh/config`, and live systemd/launchctl units—automatically adapting commands to your OS package manager (`apt`, `pacman`, `dnf`, `brew`, `zypper`, `apk`).
+
+![zsh-suggestd Typo Search and Guided Walkthrough](https://raw.githubusercontent.com/Andrew-Smith-93/zsh-suggestd/main/docs/screenshots/02-guided-walkthrough.png)
+
+### 3. Pick Commands, Flags, Targets & Pipes Visually
+
+Select any command (for example `ls`, `git`, `tar`, or `curl`) to enter the **Builder Hub**:
+- **Add Options:** Check off as many flags as you want with `Tab` or mouse clicks (`[✓]`), filter flags by keyword (`"hidden"`, `"size"`), and see plain-English explanations on the right.
+- **Add File or Text / Dynamic Targets:** Pick local files/folders, `Makefile` targets, `package.json` scripts, SSH hosts, or service units without typing paths by hand.
+- **Chain or Save (`|` / `&&` / `>`):** String together pipelines (`grep`, `jq`, `sort`, `less`) or output redirections cleanly.
+
+When ready, choose **`[ ▶ Run Now Ctrl+R ]`** to execute immediately, or **`[ ✎ Put on Prompt Ctrl+E ]`** to drop the command onto your Zsh prompt for review/editing.
+
+![zsh-suggestd Visual Flag Checkboxes](https://raw.githubusercontent.com/Andrew-Smith-93/zsh-suggestd/main/docs/screenshots/03-builder-flags.png)
+
+### 4. Built-in Safety Cautions & 2-Step Execution Guard
+
+Commands involving recursive deletion (`rm -rf`), raw disk/partition writes (`dd`, `mkfs*`, `wipefs`, `fdisk`), history-rewriting Git commands, `curl | sh`, or `sudo` immediately show a yellow **`⚠ CAUTION`** banner explaining the risk.
+
+High-risk commands and AI-generated commands flagged by the safety detector also enforce a **2-step Run confirmation guard**—pressing `Ctrl+R` once arms `[ ⚠ Confirm Run! Ctrl+R ]` without running, giving you a chance to double-check or hit `Ctrl+E` to inspect it safely on your prompt first.
+
+![zsh-suggestd Safety Warning and Two-Step Confirmation Guard](https://raw.githubusercontent.com/Andrew-Smith-93/zsh-suggestd/main/docs/screenshots/04-safety-guard.png)
+
+### 5. Optional `Ask AI` Mode (`Ctrl+A`) — Local Ollama or Cloud Providers
+
+Inside the TUI, press **`Ctrl+A`** (or switch to **`✦ Ask AI`** / click the inline fallback row when searching) and describe what you want in plain English.
+
+`zsh-suggestd` returns **one single-line command**, updates the Command Bar, explains what every flag does under **`How this works:`**, and lets you **`[ Customize in Builder ]`**, **`[ ▶ Run Now ]`**, or **`[ ✎ Put on Prompt ]`**. Works automatically with local **Ollama** (zero config) or your own API key.
+
+![zsh-suggestd Ask AI Prompt Mode](https://raw.githubusercontent.com/Andrew-Smith-93/zsh-suggestd/main/docs/screenshots/05-ask-ai.png)
+
+### 6. Inline Preset Ghost-Text Autocomplete & Quick Cycling (`Alt+J` / `Alt+K`)
+
+Even without opening the TUI, the background `zsh-suggestd` daemon powers fast, **history-free** completion right on your command line:
+- **Preset Ghost Text (`zsh-autosuggestions`):** If `zsh-autosuggestions` is loaded before `zsh-suggestd`, `ZSH_AUTOSUGGEST_STRATEGY=(suggestd)` fills ghost text strictly from real flags, subcommands, completions, and dynamic targets—never from past shell typos.
+- **Inline Flag & Subcommand Cycling:** Press **`Alt+↓`** / **`Alt+J`** (or **`Alt+↑`** / **`Alt+K`**) at any time to cycle through preset flags and subcommands directly on your prompt with a one-line explanation underneath (`Alt+O` undoes the cycle). Both the TUI (`Ctrl+Space`) and inline cycling work standalone even without `zsh-autosuggestions` or Oh My Zsh.
+
+---
+
+## Features Summary
+
+- **Zero external crate dependencies:** Compiles offline cleanly using Rust `std`.
+- **Single-binary Cargo distribution:** Includes `zsh-suggestd init zsh` and `zsh-suggestd init systemd` so `cargo install zsh-suggestd` works out of the box with no extra repo checkout required.
+- **Cross-OS & distro adaptive:** Supports Linux glibc/musl and macOS (`termios` / `TIOCGWINSZ` / Homebrew paths / BSD `apropos` / `launchctl` & `log` fallbacks).
+- **Sub-millisecond Zsh IPC:** Uses Zsh's built-in `zsh/net/socket` (`zsocket`) over Unix sockets (`$XDG_RUNTIME_DIR/zsh-suggestd.sock` when verified `0700` user-owned, else `/tmp/zsh-suggestd-$UID/daemon.sock`) with zero per-keystroke process forks.
+
+---
+
 ## AI Providers (`Ctrl+A` / `✦ Ask AI`)
 
-`Ask AI` auto-detects whichever backend you already have configured—zero setup needed for local Ollama:
+`Ask AI` auto-detects whichever backend you already have configured—everything else in `zsh-suggestd` works 100% offline with no AI setup:
 
 | Backend | How to Enable | Default Model |
 |---|---|---|
@@ -69,27 +163,30 @@ export PATH="$HOME/.local/bin:$PATH"
 | **OpenRouter** | `export OPENROUTER_API_KEY=...` | `openai/gpt-4o-mini` |
 | **LM Studio / Custom** | `export ZSH_SUGGESTD_AI_URL=http://127.0.0.1:1234/v1/chat/completions` (HTTPS required for remote URLs) | `default` (or override) |
 
-Override defaults anytime via env vars or `~/.config/zsh-suggestd/config` (`KEY=VALUE`):
+Override defaults anytime via environment variables or `~/.config/zsh-suggestd/config` (`KEY=VALUE`):
 - `ZSH_SUGGESTD_AI_PROVIDER` / `AI_PROVIDER` (`ollama`, `gemini`, `openai`, `anthropic`, `groq`, `openrouter`, `custom`)
 - `ZSH_SUGGESTD_AI_MODEL` / `AI_MODEL` (e.g. `llama3.2`, `gpt-4o`, `gemini-2.5-pro`)
 - `ZSH_SUGGESTD_AI_URL` / `AI_URL` (must be `https://` for remote endpoints; `http://` is restricted to loopback)
 - `ZSH_SUGGESTD_AI_KEY` / `AI_API_KEY` (optional Bearer key for custom OpenAI-compatible endpoints)
 - `OLLAMA_HOST` (e.g. `127.0.0.1:11434`)
 
-If you store API keys in `~/.config/zsh-suggestd/config`, restrict file permissions so other local users cannot read them:
+If you store API keys in `~/.config/zsh-suggestd/config`, lock file permissions so other local users cannot read them:
 
 ```sh
 mkdir -p ~/.config/zsh-suggestd && chmod 700 ~/.config/zsh-suggestd
 touch ~/.config/zsh-suggestd/config && chmod 600 ~/.config/zsh-suggestd/config
 ```
 
+---
+
 ## Privacy & Security
 
-- **100% offline by default:** All command indexing, completion parsing, `--help` / `man` inspection, guided walkthroughs, plain-English explanations, safety checks, and inline suggestions run locally with zero network requests and zero telemetry. `~/.zsh_history` is never modified or uploaded.
-- **What `Ask AI` sends (and when):** Network requests occur **only** when you explicitly submit a prompt in `Ask AI` (`Ctrl+A`). Only your natural-language prompt, your OS name (`Linux` or `macOS`), and your current working directory path (`cwd`) are sent to the configured local Ollama server or HTTPS AI provider. Shell history, environment variables, and file contents are never sent.
-- **Credential & transport hygiene:** Remote AI requests require HTTPS (`curl --proto =https --proto-redir =https`), and API keys are passed through a temporary `0600` `curl -K` config file inside a `0700` user-owned runtime directory so credentials never appear in process arguments (`ps`).
-- **Execution guardrails:** Commands flagged as destructive or elevated show a yellow `⚠` caution banner; AI-generated or high-risk commands require a second explicit confirmation before `Run Now` executes them, and `Ctrl+E` (`Put on Prompt`) always lets you inspect and edit commands on your Zsh prompt before pressing Enter.
-- **Local trust boundaries:** Daemon sockets and `~/.cache/zsh-suggestd` caches live in `0700` user-owned directories with `0600` file permissions, and automatic `--help` probing is restricted to root/user-owned non-writable system directories. See [SECURITY.md](SECURITY.md) for details.
+- **100% offline by default:** Command indexing, completion parsing, `--help` / `man` inspection, guided walkthroughs, plain-English explanations, safety checks, and inline suggestions run locally with zero network requests and zero telemetry. `~/.zsh_history` is never modified or uploaded.
+- **What `Ask AI` sends (and when):** Network requests occur **only** when you explicitly submit a prompt in `Ask AI` (`Ctrl+A`). Only your natural-language prompt, OS name (`Linux` or `macOS`), and current working directory (`cwd`) are sent to your configured local Ollama server or HTTPS AI provider. Shell history, environment variables, and file contents are never sent.
+- **Transport & credential hygiene:** Remote AI endpoints require HTTPS (`curl --proto =https --proto-redir =https`), and API keys are passed via a temporary `0600` `curl -K` config inside a verified `0700` user-owned runtime directory (deleted on drop) so secrets never appear in `ps`.
+- **Execution guardrails & local trust boundaries:** Daemon sockets and `~/.cache/zsh-suggestd` caches enforce `0700`/`0600` UID-verified permissions, automatic `--help` probing is restricted to canonicalized non-writable system directories, terminal/Zsh framing strips ANSI/control/bidi sequences, and dangerous or flagged AI commands require two-step `Run Now` confirmation. See [SECURITY.md](https://github.com/Andrew-Smith-93/zsh-suggestd/blob/main/SECURITY.md) for the full security model.
+
+---
 
 ## Keybindings
 
@@ -98,57 +195,53 @@ touch ~/.config/zsh-suggestd/config && chmod 600 ~/.config/zsh-suggestd/config
 | `Ctrl + Space` | Open **Visual Command Builder TUI** (mouse + keyboard) |
 | `Ctrl + A` | Inside TUI: Jump straight to **Ask AI** (`✦ Ask AI`) |
 | `Tab` / `Shift + Tab` | Switch category tabs in picker; toggle checkboxes in Options |
-| `Ctrl + R` / `Ctrl + E` | Inside TUI: **`Run Now`** / **`Put on Prompt`** (`Esc` cancels) |
+| `Ctrl + R` / `Ctrl + E` | Inside TUI: **`Run Now`** (2-step on high-risk/AI commands) / **`Put on Prompt`** (`Esc` cancels) |
 | `Alt + ↓` / `Alt + J` | Cycle **next** preset flag/subcommand inline on the prompt |
 | `Alt + ↑` / `Alt + K` | Cycle **previous** preset flag/subcommand inline |
 | `Alt + O` | Undo inline cycle step |
 
+---
+
 ## CLI Subcommands
 
-- `zsh-suggestd daemon` — run the Unix-socket suggestion & lookup daemon
+- `zsh-suggestd init <zsh|systemd>` — print the Zsh plugin (`eval "$(zsh-suggestd init zsh)"`) or systemd user unit
 - `zsh-suggestd tui [--cwd <dir>] [--initial <buf>]` — launch the interactive visual Command Builder TUI
+- `zsh-suggestd daemon` — run the Unix-socket suggestion & lookup daemon
 - `zsh-suggestd status` — print daemon stats (`commands`, `specs_cached`, `uptime_s`, `socket`)
 - `zsh-suggestd reload` — rebuild command & `apropos` index and clear spec caches
 - `zsh-suggestd suggest [--cwd <dir>] <buffer>` — query passive preset inline suggestion
 - `zsh-suggestd list [--cwd <dir>] <buffer>` — list all preset subcommands/targets/flags for buffer
 - `zsh-suggestd explain <buffer>` — print plain-English explanation of a command / pipeline / chain
 - `zsh-suggestd safety <buffer>` — print safety caution message if buffer contains destructive/elevated commands
+- `zsh-suggestd --version` / `zsh-suggestd --help` — show version or usage summary
+
+---
 
 ## Uninstall
 
-Using the installer script (stops the daemon/service, removes installed files, and cleans `${ZDOTDIR:-$HOME}/.zshrc`):
+**If installed via Cargo:**
+
+```sh
+pkill -u "$(id -u)" -f '[z]sh-suggestd daemon' 2>/dev/null || true
+systemctl --user disable --now zsh-suggestd.service 2>/dev/null || true
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/zsh-suggestd.service"
+cargo uninstall zsh-suggestd
+```
+
+Then remove the `eval "$(zsh-suggestd init zsh)"` line from `${ZDOTDIR:-$HOME}/.zshrc`.
+
+**If installed from source (`./install.sh`):**
 
 ```sh
 ./install.sh --uninstall
 ```
 
-<details>
-<summary>Manual Uninstall</summary>
-
-```sh
-# Linux (systemd user session)
-systemctl --user disable --now zsh-suggestd.service 2>/dev/null || true
-rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/zsh-suggestd.service"
-systemctl --user daemon-reload 2>/dev/null || true
-
-# Stop any standalone daemon (macOS / non-systemd)
-pkill -u "$(id -u)" -f '[z]sh-suggestd daemon' 2>/dev/null || true
-
-# Remove installed binary, Zsh plugin, and runtime socket
-rm -f ~/.local/bin/zsh-suggestd \
-      "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/zsh-suggestd.zsh" \
-      "/tmp/zsh-suggestd-$(id -u)/daemon.sock"
-rmdir "/tmp/zsh-suggestd-$(id -u)" 2>/dev/null || true
-```
-
-Then remove the `# BEGIN zsh-suggestd` ... `# END zsh-suggestd` block from `${ZDOTDIR:-$HOME}/.zshrc`, and optionally remove cached specs or AI config:
+Optionally remove cached specs and config:
 
 ```sh
 rm -rf ~/.cache/zsh-suggestd ~/.config/zsh-suggestd
 ```
 
-</details>
-
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/Andrew-Smith-93/zsh-suggestd/blob/main/LICENSE)

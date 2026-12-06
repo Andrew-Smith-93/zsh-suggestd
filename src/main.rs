@@ -36,10 +36,51 @@ fn writeln_out(s: &str) {
     }
 }
 
+const ZSH_PLUGIN_SRC: &str = include_str!("../contrib/zsh-suggestd.zsh");
+const SYSTEMD_UNIT_SRC: &str = include_str!("../contrib/zsh-suggestd.service");
+
+fn render_systemd_unit(exe: Option<&std::path::Path>) -> String {
+    if let Some(p) = exe {
+        if p.is_absolute() {
+            if let Some(s) = p.to_str() {
+                if !s.is_empty() && !s.chars().any(|c| c.is_control() || c == '"') {
+                    let exec_start = if s.chars().any(char::is_whitespace) {
+                        format!("\"{s}\"")
+                    } else {
+                        s.to_string()
+                    };
+                    return SYSTEMD_UNIT_SRC.replace(
+                        "ExecStart=%h/.local/bin/zsh-suggestd daemon",
+                        &format!("ExecStart={exec_start} daemon"),
+                    );
+                }
+            }
+        }
+    }
+    SYSTEMD_UNIT_SRC.to_string()
+}
+
+fn usage_text() -> &'static str {
+    "Usage:\n  \
+     zsh-suggestd daemon\n  \
+     zsh-suggestd status\n  \
+     zsh-suggestd reload\n  \
+     zsh-suggestd init <zsh|systemd>\n  \
+     zsh-suggestd tui [--cwd <dir>] [--initial <buf>]\n  \
+     zsh-suggestd suggest [--cwd <dir>] <buffer>\n  \
+     zsh-suggestd list [--cwd <dir>] <buffer>\n  \
+     zsh-suggestd picker-list [--cwd <dir>] --kind <flag|subcmd|value|target> <buffer>\n  \
+     zsh-suggestd actions [--cwd <dir>] [--prev <cmd>] <buffer>\n  \
+     zsh-suggestd explain <buffer>\n  \
+     zsh-suggestd safety <buffer>\n  \
+     zsh-suggestd menu [--mode all|pipe] [--category <cat>]\n  \
+     zsh-suggestd preview [--cwd <dir>] <cmd> [subcmd]\n  \
+     zsh-suggestd tab [--mode all|pipe] <init|next|prev|auto-expand|0..9> <tab_file>\n  \
+     zsh-suggestd --version | --help"
+}
+
 fn print_usage() {
-    eprintln!(
-        "Usage:\n  zsh-suggestd daemon\n  zsh-suggestd status\n  zsh-suggestd reload\n  zsh-suggestd tui [--cwd <dir>] [--initial <buf>]\n  zsh-suggestd suggest [--cwd <dir>] <buffer>\n  zsh-suggestd list [--cwd <dir>] <buffer>\n  zsh-suggestd picker-list [--cwd <dir>] --kind <flag|subcmd|value|target> <buffer>\n  zsh-suggestd actions [--cwd <dir>] [--prev <cmd>] <buffer>\n  zsh-suggestd explain <buffer>\n  zsh-suggestd safety <buffer>\n  zsh-suggestd menu [--mode all|pipe] [--category <cat>]\n  zsh-suggestd preview [--cwd <dir>] <cmd> [subcmd]\n  zsh-suggestd tab [--mode all|pipe] <init|next|prev|auto-expand|0..9> <tab_file>"
-    );
+    eprintln!("{}", usage_text());
 }
 
 fn parse_query_args(args: &[String]) -> (String, String) {
@@ -68,6 +109,20 @@ fn main() {
     }
 
     match args[1].as_str() {
+        "--version" | "-V" | "version" => {
+            writeln_out(&format!("zsh-suggestd {}", env!("CARGO_PKG_VERSION")));
+        }
+        "--help" | "-h" | "help" => {
+            writeln_out(usage_text());
+        }
+        "init" => match args.get(2).map(|s| s.as_str()) {
+            Some("zsh") => write_out(ZSH_PLUGIN_SRC),
+            Some("systemd") => write_out(&render_systemd_unit(env::current_exe().ok().as_deref())),
+            _ => {
+                eprintln!("Usage: zsh-suggestd init <zsh|systemd>");
+                process::exit(2);
+            }
+        },
         "daemon" => {
             if let Err(e) = server::run_daemon() {
                 eprintln!("zsh-suggestd daemon error: {e}");
@@ -397,5 +452,31 @@ fn main() {
             print_usage();
             process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_embedded_zsh_plugin_and_systemd_unit() {
+        assert!(!ZSH_PLUGIN_SRC.is_empty());
+        assert!(ZSH_PLUGIN_SRC.contains("suggestd-fzf-pick"));
+        assert!(SYSTEMD_UNIT_SRC.contains("ExecStart=%h/.local/bin/zsh-suggestd daemon"));
+
+        let default_unit = render_systemd_unit(None);
+        assert!(default_unit.contains("ExecStart=%h/.local/bin/zsh-suggestd daemon"));
+
+        let cargo_unit = render_systemd_unit(Some(Path::new("/home/alice/.cargo/bin/zsh-suggestd")));
+        assert!(cargo_unit.contains("ExecStart=/home/alice/.cargo/bin/zsh-suggestd daemon"));
+        assert!(!cargo_unit.contains("%h/.local/bin/zsh-suggestd daemon"));
+
+        let spaced_unit = render_systemd_unit(Some(Path::new("/opt/my tools/bin/zsh-suggestd")));
+        assert!(spaced_unit.contains("ExecStart=\"/opt/my tools/bin/zsh-suggestd\" daemon"));
+
+        let bad_unit = render_systemd_unit(Some(Path::new("/tmp/bad\nExecStart=/evil")));
+        assert!(bad_unit.contains("ExecStart=%h/.local/bin/zsh-suggestd daemon"));
     }
 }

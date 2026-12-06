@@ -1200,7 +1200,7 @@ pub fn ask_provider(provider: &AiProvider, prompt: &str, cwd: &str) -> Result<Ai
                 json_escape(user_prompt),
             );
             let (status, body) =
-                tcp_http_request(host_port, "POST", "/api/chat", Some(&payload), &[], 2000, 30)?;
+                tcp_http_request(host_port, "POST", "/api/chat", Some(&payload), &[], 2000, 60)?;
             if status != 200 {
                 return Err(format!("Ollama HTTP {status}: {}", sanitize_field(&body)));
             }

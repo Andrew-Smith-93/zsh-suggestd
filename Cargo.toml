@@ -9,6 +9,7 @@ homepage = "https://github.com/Andrew-Smith-93/zsh-suggestd"
 readme = "README.md"
 keywords = ["zsh", "autocomplete", "cli", "tui", "shell"]
 categories = ["command-line-utilities"]
+exclude = ["docs/"]
 
 [dependencies]
 
